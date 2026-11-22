@@ -31,7 +31,8 @@ def report_to_dict(r: ExecutionReport) -> dict:
 def preview_to_dict(p: Prepared) -> dict:
     return {
         "reads": [{"task_id": r.task_id, "action": r.action, "scope": r.scope,
-                   "count": r.count, "truncated": r.truncated, "sample": r.sample}
+                   "count": r.count, "truncated": r.truncated, "sample": r.sample,
+                   "headline": r.headline, "lines": r.lines}
                   for r in p.reads],
         "operations": [{"task_id": o.task_id, "action": o.action, "description": o.describe(),
                         "source": o.source, "destination": o.destination, "risk": o.risk,

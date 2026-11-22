@@ -254,6 +254,31 @@ EVAL_TEMPLATES = {
     ],
 }
 
+from .templates_v2 import (EXTRA_EVAL_POOLS, EXTRA_EVAL_TEMPLATES,
+                           EXTRA_TRAIN_POOLS, EXTRA_TRAIN_TEMPLATES)
+
+POOLS["train"].update(EXTRA_TRAIN_POOLS)
+POOLS["eval"].update(EXTRA_EVAL_POOLS)
+for _label, _extra in EXTRA_TRAIN_TEMPLATES.items():
+    TRAIN_TEMPLATES[_label] = [*TRAIN_TEMPLATES[_label], *_extra]
+for _label, _extra in EXTRA_EVAL_TEMPLATES.items():
+    EVAL_TEMPLATES[_label] = [*EVAL_TEMPLATES[_label], *_extra]
+
+from .templates_v3 import (V3_EVAL_POOLS, V3_EVAL_TEMPLATES,        # noqa: E402
+                           V3_TRAIN_POOLS, V3_TRAIN_TEMPLATES)
+
+POOLS["train"].update(V3_TRAIN_POOLS)
+POOLS["eval"].update(V3_EVAL_POOLS)
+for _label, _extra in V3_TRAIN_TEMPLATES.items():
+    TRAIN_TEMPLATES[_label] = [*TRAIN_TEMPLATES.get(_label, []), *_extra]
+for _label, _extra in V3_EVAL_TEMPLATES.items():
+    EVAL_TEMPLATES[_label] = [*EVAL_TEMPLATES.get(_label, []), *_extra]
+
+# These used to teach "reading a file is unsupported"; it is supported now.
+_SUPERSEDED = {"read {file}", "what does {file} say", "what is in {file}"}
+TRAIN_TEMPLATES["UNSUPPORTED"] = [t for t in TRAIN_TEMPLATES["UNSUPPORTED"]
+                                  if t not in _SUPERSEDED]
+
 _SLOT = re.compile(r"\{(\w+)\}")
 
 

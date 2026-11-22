@@ -120,7 +120,7 @@ def test_each_failure_kind_is_reported(env):
     assert a.handle("Delete").kind == "clarify"
     assert a.handle("What is the weather").kind == "unsupported"
     assert a.handle("Open setup.exe").kind == "blocked"                 # programs are never opened
-    assert a.handle("Delete a.pdf in Downloads").kind == "error"        # folder not honoured yet
+    assert a.handle("Delete a.pdf in Nowhere").kind == "blocked"        # no such folder
     assert a.handle("x" * 5000).kind == "error" and a.handle("a\x00b").kind == "error"
     assert (env.dl / "a.pdf").exists()
 

@@ -14,11 +14,12 @@ MAX_TASKS = 20
 CREATORS = frozenset({"create_folder", "create_text_file"})
 SELECTS = frozenset({"largest", "smallest", "newest", "oldest",
                      "all", "remaining", "only", "created"})
-TARGET_KEYS = frozenset({"path", "filename", "name"})
+TARGET_KEYS = frozenset({"path", "filename", "name", "relative"})
 REF_KEYS = frozenset({"from_task", "select", "except_tasks"})
 
 _RISK_ORDER = [RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH, RiskLevel.DESTRUCTIVE]
 BASE_RISK = {action: risk for action, risk in ACTIONS.values()}
+BASE_RISK["refine_results"] = RiskLevel.LOW
 
 _PARAMS = {
     "search_files": {"filenames", "names", "file_types", "date_filter", "scope"},
@@ -28,6 +29,8 @@ _PARAMS = {
     "move_to_recycle_bin": {"targets"},
     "move_file": {"targets", "destination"},
     "rename_file": {"target", "new_name"},
+    "file_info": {"target"},
+    "read_text_file": {"target"},
 }
 _EDIT_PARAMS = {
     "append": {"target", "operation", "text"},
@@ -101,14 +104,57 @@ def _check_str_list(task: Task, key: str) -> list:
 def _check_scope(task: Task, key: str, value, allow_none: bool) -> None:
     if value is None and allow_none:
         return
-    if not (isinstance(value, dict) and len(value) == 1 and set(value) <= {"path", "name"}
+    if not (isinstance(value, dict) and len(value) == 1 and set(value) <= {"path", "name", "relative"}
             and all(isinstance(v, str) and v.strip() for v in value.values())):
         raise _fail(task, f"'{key}' must be a folder name or path.")
     if ".." in re.split(r"[\\/]", next(iter(value.values()))):
         raise _fail(task, f"'{key}' can't contain '..'.")
 
-def _check_params(task: Task) -> None:
+_LIST_OPTIONS = frozenset({"kind", "sort", "limit", "details", "answer"})
+_OPTIONAL = {"search_files": _LIST_OPTIONS, "list_files": _LIST_OPTIONS,
+             "file_info": frozenset({"fields"})}
+_KINDS = frozenset({"file", "folder"})
+_SORTS = frozenset({"size_desc", "size_asc", "created_desc", "created_asc",
+                    "modified_desc", "modified_asc", "name_asc"})
+_ANSWERS = frozenset({"count", "total_size"})
+_INFO_FIELDS = frozenset({"size", "type", "created", "modified"})
+
+
+def _check_listing_options(task: Task) -> None:
+    p = task.parameters
+    if "kind" in p and p["kind"] not in _KINDS:
+        raise _fail(task, "'kind' must be 'file' or 'folder'.")
+    if "sort" in p and p["sort"] not in _SORTS:
+        raise _fail(task, f"'sort' must be one of {sorted(_SORTS)}.")
+    if "limit" in p and not (type(p["limit"]) is int and 1 <= p["limit"] <= 100):
+        raise _fail(task, "'limit' must be a whole number from 1 to 100.")
+    if "details" in p and p["details"] is not True:
+        raise _fail(task, "'details' must be true when present.")
+    if "answer" in p and p["answer"] not in _ANSWERS:
+        raise _fail(task, "'answer' must be 'count' or 'total_size'.")
+    if "fields" in p and not (isinstance(p["fields"], list) and p["fields"]
+                              and set(p["fields"]) <= _INFO_FIELDS):
+        raise _fail(task, "'fields' must be a list of size, type, created or modified.")
+
+
+def _check_refine(task: Task, by_id: dict[str, Task]) -> None:
+    """refine_results works on the results of an earlier search/list it depends on."""
+    p = task.parameters
+    if "from_task" not in p or set(p) - ({"from_task"} | _LIST_OPTIONS):
+        raise _fail(task, f"unexpected parameters: {sorted(p)}.")
+    source = by_id.get(p["from_task"])
+    if (source is None or source.task_id not in task.dependencies
+            or source.action not in RESULT_PRODUCERS):
+        raise _fail(task, "must work on the results of a search or list step it depends on.")
+    _check_listing_options(task)
+    if len(p) == 1:
+        raise _fail(task, "has nothing to do with those results.")
+
+def _check_params(task: Task, by_id: dict[str, Task]) -> None:
     keys, p = set(task.parameters), task.parameters
+    if task.action == "refine_results":
+        _check_refine(task, by_id)
+        return
     if task.action in CREATORS:
         if keys not in ({"name"}, {"path"}, {"name", "parent"}):
             raise _fail(task, "needs 'name' (optionally with 'parent') or 'path'.")
@@ -129,14 +175,17 @@ def _check_params(task: Task) -> None:
         if p["operation"] == "replace" and not p["old_text"]:
             raise _fail(task, "'old_text' can't be empty.")
         return
-    if keys != _PARAMS[task.action]:
+    required = _PARAMS[task.action]
+    if not (required <= keys <= required | _OPTIONAL.get(task.action, frozenset())):
         raise _fail(task, f"unexpected parameters: {sorted(keys)}.")
+    _check_listing_options(task)
 
     if task.action == "search_files":
         lists = [_check_str_list(task, k) for k in ("filenames", "names", "file_types")]
         _check_date_filter(task, p["date_filter"])
         _check_scope(task, "scope", p["scope"], allow_none=True)
-        if not any(lists) and p["date_filter"] is None:
+        if (not any(lists) and p["date_filter"] is None and not p.get("kind")
+                and not p.get("sort") and not p.get("limit")):
             raise _fail(task, "has nothing to search for.")
     elif task.action == "list_files":
         _check_str_list(task, "file_types")
@@ -253,6 +302,6 @@ def validate_plan(plan: ExecutionPlan) -> list[str]:
 
     order = execution_order(tasks)          # raises on cycles
     for t in tasks:
-        _check_params(t)
+        _check_params(t, by_id)
         _check_risk(t, _check_references(t, by_id))
     return order

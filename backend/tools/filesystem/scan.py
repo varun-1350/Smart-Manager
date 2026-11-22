@@ -86,8 +86,12 @@ def _matches(name, is_dir, st, exts, wanted_files, wanted_names, df) -> bool:
     return df is None or _in_range(st, df)
 
 
+def _kind_ok(kind: str | None, is_dir: bool) -> bool:
+    return kind is None or (kind == "folder") == is_dir
+
+
 def scan(root: Path, *, recursive: bool, filenames=(), names=(), file_types=(),
-         date_filter: dict | None = None,
+         date_filter: dict | None = None, kind: str | None = None, sort: str | None = None,
          is_protected: Callable[[str], bool] = lambda path: False) -> ScanResult:
     """Read-only. Never follows links/junctions and skips protected folders, so every
     result is inside `root`. AND between criteria, OR within one:
@@ -118,7 +122,9 @@ def scan(root: Path, *, recursive: bool, filenames=(), names=(), file_types=(),
                 is_dir = stat.S_ISDIR(st.st_mode)
                 if is_dir and is_protected(entry.path):
                     continue
-                if _matches(entry.name, is_dir, st, exts, wanted_files, wanted_names, date_filter):
+                if (_kind_ok(kind, is_dir)
+                        and _matches(entry.name, is_dir, st, exts, wanted_files, wanted_names,
+                                     date_filter)):
                     if len(items) >= MAX_RESULTS:
                         raise _TooMany
                     items.append(FileInfo(entry.path, entry.name, is_dir, st.st_size,
@@ -127,5 +133,16 @@ def scan(root: Path, *, recursive: bool, filenames=(), names=(), file_types=(),
                     stack.append(entry.path)
     except _TooMany:
         truncated = True
-    items.sort(key=lambda i: i.path.casefold())      # stable order, so the digest is stable
+    if sort in ("created_desc", "modified_desc"):
+        attr = "created" if sort == "created_desc" else "modified"
+        items.sort(key=lambda i: (-getattr(i, attr), i.path.casefold()))   # newest first
+    else:
+        items.sort(key=lambda i: i.path.casefold())      # stable order, so the digest is stable
     return ScanResult(items, truncated)
+
+def stat_info(path) -> FileInfo:
+    """Metadata of ONE item the security layer already approved (it refuses links)."""
+    p = Path(path)
+    st = os.stat(p)
+    return FileInfo(str(p), p.name or str(p), stat.S_ISDIR(st.st_mode), st.st_size,
+                    st.st_mtime, getattr(st, "st_birthtime", st.st_ctime))

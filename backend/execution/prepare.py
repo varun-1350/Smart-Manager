@@ -12,11 +12,14 @@ from backend.security.errors import SecurityError
 from backend.security.pathutil import norm
 from backend.security.paths import PathPolicy
 from backend.security.preflight import preflight
-from backend.tools.filesystem.scan import ScanResult, scan
+from backend.tools.filesystem.scan import ScanResult
 
+from .answers import AnswerError
+from .reads import ReadSummary, run_read
 from .selection import SelectionError, select
 
-READ_ONLY = frozenset({"search_files", "list_files"})
+READ_ONLY = frozenset({"search_files", "list_files", "refine_results", "file_info",
+                       "read_text_file"})
 CREATORS = frozenset({"create_folder", "create_text_file"})
 STATE_CHANGING = frozenset({"create_folder", "create_text_file", "move_file",
                             "rename_file", "edit_text_file", "move_to_recycle_bin"})
@@ -69,16 +72,6 @@ class Operation:
 
 
 @dataclass
-class ReadSummary:
-    task_id: str
-    action: str
-    scope: str
-    count: int
-    truncated: bool
-    sample: list[str]
-
-
-@dataclass
 class Prepared:
     plan_id: str
     operations: list[Operation]
@@ -94,6 +87,11 @@ class Prepared:
     def summary(self) -> str:
         lines: list[str] = []
         for r in self.reads:
+            if r.headline:
+                lines.append(f"{r.task_id}: {r.headline}")
+                lines += [f"    {s}" for s in r.lines]
+                lines += [f"    {s}" for s in r.private]
+                continue
             more = " (stopped early: too many matches)" if r.truncated else ""
             lines.append(f"{r.task_id}: found {r.count} item(s) in {r.scope}{more}")
             lines += [f"    {s}" for s in r.sample]
@@ -183,14 +181,15 @@ def _collisions(ops: list[Operation]) -> list[str]:
 
 
 def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
-    """Phase 1. Runs only read-only tasks (search/list). Resolves references to real files,
-    applies the security rules to every one, and returns the exact operations plus a digest.
-    Changes nothing on disk. Raises PlanningError if the plan itself is malformed."""
+    """Phase 1. Runs only read-only tasks (search, list, count, read...). Resolves references
+    to real files, applies the security rules to every one, and returns the exact operations
+    plus a digest. Changes nothing on disk. Raises PlanningError if the plan is malformed."""
     order = validate_plan(plan)
     by_id = {t.task_id: t for t in plan.tasks}
     problems: list[str] = []
     failed: set[str] = set()
     scans: dict[str, ScanResult] = {}
+    scan_meta: dict[str, tuple[str, bool]] = {}
     reads: list[ReadSummary] = []
     concrete: dict[str, list[Path]] = {}      # task_id -> real files its reference resolved to
     chosen: dict[str, set[str]] = {}          # task_id -> normalized paths it picked
@@ -209,17 +208,9 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
         try:
             if task.action in READ_ONLY:
                 if changed:
-                    raise SecurityError("A search that comes after a change can't be previewed "
+                    raise SecurityError("A read that comes after a change can't be previewed "
                                         "yet. Please make these separate requests.")
-                p = task.parameters
-                scope = policy.resolve_folder(p["scope"], planned)
-                result = scan(scope, recursive=task.action == "search_files",
-                              filenames=p.get("filenames", []), names=p.get("names", []),
-                              file_types=p["file_types"], date_filter=p["date_filter"],
-                              is_protected=policy.is_protected)
-                scans[tid] = result
-                reads.append(ReadSummary(tid, task.action, str(scope), len(result.items),
-                                         result.truncated, [i.path for i in result.items[:SAMPLE]]))
+                reads.append(run_read(task, policy, planned, scans, scan_meta))
             elif task.action in CREATORS:
                 path = policy.resolve_new(task.parameters, planned)
                 created[tid] = path
@@ -241,7 +232,7 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
                     concrete[tid] = [Path(i.path) for i in picked]
                     chosen[tid] = {norm(i.path) for i in picked}
                 changed = changed or task.action in STATE_CHANGING
-        except (SecurityError, SelectionError) as exc:
+        except (SecurityError, SelectionError, AnswerError) as exc:
             problems.append(f"{label}: {exc}")
             failed.add(tid)
 

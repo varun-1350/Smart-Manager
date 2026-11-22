@@ -193,7 +193,8 @@ def test_search_scope_can_be_a_path():
 
 def test_list_uses_scope():
     t = plan_for(clause("LIST", "list files in Downloads")).tasks[0]
-    assert t.parameters == {"scope": {"name": "Downloads"}, "file_types": [], "date_filter": None}
+    assert t.parameters == {"scope": {"name": "Downloads"}, "file_types": [], "date_filter": None,
+                            "kind": "file"}
     assert plan_for(clause("LIST", "list files")).tasks[0].parameters["scope"] is None
 
 
@@ -206,9 +207,6 @@ def test_create_inside_a_folder():
 
 
 @pytest.mark.parametrize("intent, text", [
-    ("DELETE", "delete report.pdf in Downloads"),             # location can't be honored yet
-    ("OPEN", "open report.pdf from Downloads"),
-    ("MOVE", "move report.pdf from Downloads to Archive"),
     ("SEARCH", "find PDFs in Downloads and in Documents"),    # two folders
     ("SEARCH", r"find PDFs in ..\..\Windows"),                # traversal rejected by validator
     ("LIST", "list notes.txt in Downloads"),                  # file plus folder

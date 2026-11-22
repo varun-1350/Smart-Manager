@@ -22,6 +22,7 @@ from backend.planner.builder import build_plan
 from backend.planner.errors import PlanningError
 from backend.schemas.plan import ExecutionPlan
 from backend.security.paths import PathPolicy
+from backend.services.context import SessionContext
 
 MAX_INPUT_CHARS = 1000
 MAX_PENDING = 10
@@ -30,6 +31,7 @@ ACTION_LABELS = {
     "create_folder": "Create folder", "create_text_file": "Create text file",
     "move_file": "Move", "rename_file": "Rename", "edit_text_file": "Edit",
     "move_to_recycle_bin": "Move to Recycle Bin", "copy_path_to_clipboard": "Copy path",
+    "file_info": "Info", "read_text_file": "Read", "refine_results": "Work out",
 }
 
 
@@ -69,6 +71,8 @@ class Assistant:
         self._last: tuple[ExecutionReport, object] | None = None
         self._progress: dict = {"running": False, "tasks": []}
         self._plock = threading.Lock()
+        self.context = SessionContext()
+        self.policy.recent_provider = self.context.paths   # lets a bare name match recent files
 
     # ----------------------------------------------------------- helpers
     @staticmethod
@@ -97,7 +101,7 @@ class Assistant:
         if len(text) > MAX_INPUT_CHARS or "\x00" in text:
             return self._turn("error", "That request is too long or has characters I can't read.")
 
-        nlp = analyze(text, self.classifier)
+        nlp = analyze(text, self.classifier, has_subject=self.context.subject() is not None)
         if nlp.status != NLPStatus.OK:
             reasons = [c.reason for c in nlp.clauses if c.status != NLPStatus.OK and c.reason]
             message = " ".join(dict.fromkeys(reasons)) or "I didn't understand that."
@@ -105,7 +109,7 @@ class Assistant:
             return self._turn(kind, message)
 
         try:
-            plan = build_plan(nlp, today=self._today())
+            plan = build_plan(nlp, today=self._today(), subject=self.context.subject())
             prepared = prepare(plan, self.policy)
         except PlanningError as exc:
             return self._turn("error", str(exc))
@@ -151,7 +155,8 @@ class Assistant:
         report = turn.report
         problem = self.history.record(
             request=text, kind=turn.kind, status=report.status.value if report else turn.kind,
-            summary=turn.message, plan_id=plan_id or (report.plan_id if report else ""),
+            summary=report.summary(private=False) if report else turn.message,
+            plan_id=plan_id or (report.plan_id if report else ""),
             journal=journal, changed=bool(report and report.changed_something))
         if problem and report is not None:
             report.warnings.append(problem)
@@ -204,6 +209,7 @@ class Assistant:
                                            "Nothing was changed.")
                 self._log(text, turn, plan_id=plan.plan_id)
                 return turn
+            self.context.note_report(report)     # remember only what really happened
             if report.undo_steps():              # a read-only request must not erase the last undo
                 self._last = (report, journal.path)
             turn = self._turn("executed", report.summary(), report=report)
@@ -241,7 +247,9 @@ class Assistant:
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("Another request is still running.")
         try:
-            return run_undo(steps, self.policy)
+            outcomes = run_undo(steps, self.policy)
+            self.context.clear()                 # undone files must not stay "remembered"
+            return outcomes
         finally:
             self._lock.release()
     

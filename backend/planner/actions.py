@@ -3,6 +3,8 @@ from backend.schemas.task import RiskLevel
 # NLP intent -> (planner action, base risk)
 ACTIONS: dict[str, tuple[str, RiskLevel]] = {
     "SEARCH": ("search_files", RiskLevel.LOW),
+    "FILE_INFO": ("file_info", RiskLevel.LOW),
+    "READ_TEXT_FILE": ("read_text_file", RiskLevel.LOW),
     "LIST": ("list_files", RiskLevel.LOW),
     "OPEN": ("open_file", RiskLevel.MEDIUM),
     "CREATE_FOLDER": ("create_folder", RiskLevel.MEDIUM),
@@ -15,5 +17,7 @@ ACTIONS: dict[str, tuple[str, RiskLevel]] = {
     "DELETE": ("move_to_recycle_bin", RiskLevel.DESTRUCTIVE),  # Recycle Bin, never permanent
 }
 
-SUPPORTED_ACTIONS = frozenset(action for action, _ in ACTIONS.values())
+# "refine_results" has no intent of its own: the planner creates it when a request works on
+# the results of an earlier step ("... and count them").
+SUPPORTED_ACTIONS = frozenset(action for action, _ in ACTIONS.values()) | {"refine_results"}
 APPROVAL_RISKS = frozenset({RiskLevel.HIGH, RiskLevel.DESTRUCTIVE})

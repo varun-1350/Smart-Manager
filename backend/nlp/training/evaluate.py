@@ -29,7 +29,7 @@ def evaluate(clf, rows: list[dict]) -> dict:
            "wrong_readonly": [], "critical": [], "skipped": []}
     for row in rows:
         text, expected = row["text"], row["intent"]
-        result = analyze(text, clf)
+        result = analyze(text, clf, has_subject=True)   # in real use the conversation remembers a file
         if len(result.clauses) != 1:
             out["skipped"].append(text)
             continue

@@ -12,6 +12,10 @@ from .pathutil import is_within, same_path
 
 KNOWN_FOLDER_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
 EDITABLE_EXTENSIONS = frozenset({".txt", ".md", ".log", ".csv"})
+# Text types I may show on screen. Anything else (PDF, Word, images) is refused.
+READABLE_EXTENSIONS = frozenset({".txt", ".md", ".log", ".csv", ".json", ".xml", ".yaml", ".yml",
+                                 ".ini", ".cfg", ".toml", ".html", ".htm", ".css", ".js", ".py",
+                                 ".sql", ".tex"})
 # Types that run code. We never open them, and never rename a file into one.
 BLOCKED_EXTENSIONS = frozenset({
     ".exe", ".com", ".bat", ".cmd", ".msi", ".msp", ".scr", ".pif", ".lnk", ".url",
@@ -28,6 +32,7 @@ class SecurityConfig:
     editable_extensions: frozenset[str] = EDITABLE_EXTENSIONS
     blocked_extensions: frozenset[str] = BLOCKED_EXTENSIONS
     max_edit_chars: int = 10_000
+    readable_extensions: frozenset[str] = READABLE_EXTENSIONS
 
 
 def _validate_roots(roots, protected) -> None:

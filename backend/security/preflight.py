@@ -10,6 +10,7 @@ from backend.schemas.task import Task
 
 from .errors import SecurityError
 from .pathutil import DRIVE_ABS, check_plain_name, is_within, norm, same_path
+from .readrules import read_problems
 from .paths import PathPolicy
 
 MUTATING = frozenset({"move_to_recycle_bin", "move_file", "rename_file", "edit_text_file"})
@@ -50,6 +51,8 @@ def action_rules(policy: PathPolicy, action: str, path: Path) -> list[str]:
     cfg, ext, problems = policy.config, path.suffix.lower(), []
     if action == "open_file" and path.is_file() and ext in cfg.blocked_extensions:
         problems.append(f"'{path.name}' is a program or script type ({ext}). I won't open it.")
+    if action == "read_text_file":
+        problems += read_problems(cfg, path)
     if action == "edit_text_file":
         if not path.is_file():
             problems.append(f"'{path.name}' isn't a file.")
@@ -78,8 +81,11 @@ def _items(task: Task) -> list:
 
 
 def _folder_spec(text: str) -> dict:
-    return {"path": text} if (DRIVE_ABS.match(text) or "/" in text or "\\" in text) \
-        else {"name": text}
+    if DRIVE_ABS.match(text):
+        return {"path": text}
+    if "/" in text or "\\" in text:
+        return {"relative": text}
+    return {"name": text}
 
 
 def _resolve_targets(task: Task, c: TaskCheck, policy: PathPolicy,

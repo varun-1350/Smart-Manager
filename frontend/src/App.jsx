@@ -15,7 +15,8 @@ import { buildTranscript } from "./transcript.js";
 let nextId = 1;
 const newId = () => nextId++;
 
-const EXAMPLES = ["list files", "find PDFs", "create a folder named Test", "copy the path of notes.txt"];
+//const EXAMPLES = ["list files", "how many files are in Downloads", "find the five largest files in Downloads", "give me the contents of notes.txt"];
+const EXAMPLES = []
 const MAX_RECALL = 50;
 
 export default function App() {

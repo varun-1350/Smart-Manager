@@ -189,7 +189,9 @@ def execute(plan: ExecutionPlan, policy: PathPolicy, approval: Approval | None =
                 r = reads.get(tid)
                 record(tid, "success", [], extra={
                     "count": r.count if r else 0, "scope": r.scope if r else "",
-                    "truncated": r.truncated if r else False, "sample": r.sample if r else []})
+                    "truncated": r.truncated if r else False, "sample": r.sample if r else [],
+                    "headline": r.headline if r else "", "lines": r.lines if r else [],
+                    "private": r.private if r else []})
                 continue
 
             ops = ops_by_task.get(tid, [])

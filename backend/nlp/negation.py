@@ -25,6 +25,15 @@ VERB_TO_INTENTS: dict[str, frozenset[str]] = {
     "throw": frozenset({"DELETE"}), "get rid": frozenset({"DELETE"}),
 }
 
+VERB_TO_INTENTS.update({
+    "show": frozenset({"LIST", "READ_TEXT_FILE", "FILE_INFO"}),
+    "read": frozenset({"READ_TEXT_FILE"}),
+    "count": frozenset({"FILE_INFO"}),
+    "give": frozenset({"READ_TEXT_FILE", "FILE_INFO"}),
+    "display": frozenset({"LIST", "READ_TEXT_FILE"}),
+    "tell": frozenset({"FILE_INFO"}),
+})
+
 _VERBS = "|".join(VERB_TO_INTENTS)
 
 # negation word + up to 2 filler words + action verb

@@ -8,7 +8,7 @@ from backend.schemas.task import RiskLevel, Task
 from .errors import PlanningError
 
 # tasks whose output other tasks can refer to
-RESULT_PRODUCERS = frozenset({"search_files", "list_files"})
+RESULT_PRODUCERS = frozenset({"search_files", "list_files", "refine_results"})
 ITEM_PRODUCERS = RESULT_PRODUCERS | {"create_folder", "create_text_file"}
 
 # actions on EXISTING files: the only ones allowed to use references
@@ -16,6 +16,7 @@ REFERENCE_ACTIONS = frozenset({"open_file", "rename_file", "edit_text_file",
                                "copy_path_to_clipboard", "move_file", "move_to_recycle_bin"})
 SINGLE_TARGET_ACTIONS = frozenset({"open_file", "rename_file", "edit_text_file",
                                    "copy_path_to_clipboard"})
+CONTEXT_ACTIONS = REFERENCE_ACTIONS | {"file_info", "read_text_file"}
 
 REST_WORDS = frozenset({"the rest", "the remaining", "the others"})
 PLURAL_WORDS = frozenset({"them", "those", "these"})
@@ -111,3 +112,17 @@ def risk_for_reference(base: RiskLevel, select: str) -> RiskLevel:
     """The user hasn't seen which file(s) this will hit, so raise the floor."""
     floor = RiskLevel.HIGH if select in MULTI_SELECTS else RiskLevel.MEDIUM
     return max(base, floor, key=_RISK_ORDER.index)
+
+def context_target(action: str, e: Entities, tasks: list[Task],
+                   subject: str | None) -> list[dict] | None:
+    """'it' / 'that file' / 'the file I just created' with nothing earlier in THIS request:
+    use the file the conversation remembers. It becomes an explicit full path, so the
+    approval screen shows exactly which file it is, and the security layer re-checks it."""
+    if subject is None or action not in CONTEXT_ACTIONS:
+        return None
+    refs = set(e.references)
+    if not refs or (refs - SINGLE_WORDS) or e.sort_by or e.file_types:
+        return None
+    if _last_producer(tasks, ITEM_PRODUCERS) is not None:
+        return None                     # an earlier step of this request wins
+    return [{"path": subject}]

@@ -51,17 +51,25 @@ class ExecutionReport:
         """Undo information for everything that was done, newest first."""
         return [o.undo for o in reversed(self.outcomes) if o.status == "done" and o.undo]
 
-    def summary(self) -> str:
+    def summary(self, private: bool = True) -> str:
+        """private=False leaves out file contents, for anything that gets stored."""
         lines = [f"Result: {self.status.value}" + (" (partly done)" if self.partial else "")]
         for r in self.results:
-            if "count" in r.output:
-                o = r.output
-                early = " (stopped early: too many matches)" if o.get("truncated") else ""
-                lines.append(f"  {r.task_id}: found {o['count']} item(s) in {o['scope']}{early}")
-                sample = o.get("sample", [])
-                lines += [f"      {s}" for s in sample]
-                if o["count"] > len(sample):
-                    lines.append(f"      ... and {o['count'] - len(sample)} more")
+            if "count" not in r.output:
+                continue
+            o = r.output
+            if o.get("headline"):
+                lines.append(f"  {r.task_id}: {o['headline']}")
+                lines += [f"      {s}" for s in o.get("lines", [])]
+                if private:
+                    lines += [f"      {s}" for s in o.get("private", [])]
+                continue
+            early = " (stopped early: too many matches)" if o.get("truncated") else ""
+            lines.append(f"  {r.task_id}: found {o['count']} item(s) in {o['scope']}{early}")
+            sample = o.get("sample", [])
+            lines += [f"      {s}" for s in sample]
+            if o["count"] > len(sample):
+                lines.append(f"      ... and {o['count'] - len(sample)} more")
         for o in self.outcomes:
             tail = "" if o.status == "done" else f": {o.message}"
             lines.append(f"  [{o.status}] {o.description}{tail}")

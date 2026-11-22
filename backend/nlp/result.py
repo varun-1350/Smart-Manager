@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 
+REMEMBERED_WORDS = frozenset({"it", "that file"})   # references that can mean "the file we just used"
+
 
 class NLPStatus(str, Enum):
     OK = "ok"
@@ -14,6 +16,7 @@ class NLPStatus(str, Enum):
 class Entities:
     filenames: list[str] = field(default_factory=list)   # report.pdf
     paths: list[str] = field(default_factory=list)       # D:\Work\plan.docx
+    relpaths: list[str] = field(default_factory=list)    # Archive\Hello.txt
     names: list[str] = field(default_factory=list)       # folder/item names: Projects
     file_types: list[str] = field(default_factory=list)  # pdf, image, spreadsheet...
     dates: list[str] = field(default_factory=list)       # "October 2026", "last week"
@@ -21,20 +24,30 @@ class Entities:
     destination: str | None = None                       # "to Archive"  (MOVE)
     new_name: str | None = None                          # "rename a to NEW" (RENAME)
     references: list[str] = field(default_factory=list)  # "the rest", "them", "it"
-    texts: list[str] = field(default_factory=list)       # 'quoted text' (EDIT payload)
-    edit_op: str | None = None    
-    date_field: str | None = None                        # "created" | "modified"  
-    locations: list[str] = field(default_factory=list)   # "in Downloads", "in D:\Work"                     # "append" | "replace"
+    texts: list[str] = field(default_factory=list)       # text to write (quoted or not)
+    edit_op: str | None = None                           # "append" | "replace"
+    date_field: str | None = None                        # "created" | "modified"
+    locations: list[str] = field(default_factory=list)   # "in Downloads", "in D:\Work"
+    item_kind: str | None = None                         # "file" | "folder"  ("list files")
+    recent: str | None = None                            # "created" | "modified" ("recently ...")
 
-    def has_target(self, has_previous: bool = False) -> bool:
+    limit: int | None = None                             # "five largest", "top 3"
+    order: str | None = None                             # size_desc ... name_asc
+    answer: str | None = None                            # "count" | "total_size"
+    details: bool = False                                # "with dates", "with sizes"
+    info: list[str] = field(default_factory=list)        # asked: size, created, modified, type
+
+    def has_target(self, has_previous: bool = False, has_subject: bool = False) -> bool:
         """True if the user pointed at something to act on.
 
-        'the rest', 'it', 'the largest' only count when an EARLIER clause in the
-        same request can supply what they refer to."""
-        explicit = (self.filenames or self.paths or self.names
+        'the rest', 'it', 'the largest' count when an EARLIER step of the same request can
+        supply them. 'it' / 'that file' also count when the conversation remembers a file."""
+        explicit = (self.filenames or self.paths or self.relpaths or self.names
                     or self.file_types or self.texts)
         implicit = has_previous and (self.references or self.sort_by)
-        return bool(explicit or implicit)
+        remembered = has_subject and bool(set(self.references) & REMEMBERED_WORDS)
+        return bool(explicit or implicit or remembered)
+
 
 @dataclass
 class ClauseResult:

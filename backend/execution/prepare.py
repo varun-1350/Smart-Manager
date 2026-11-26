@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from backend.planner.validator import validate_plan
+from backend.resolution.models import AmbiguousFolder, FolderChoice
 from backend.schemas.plan import ExecutionPlan
 from backend.schemas.task import Task
 from backend.security.errors import SecurityError
@@ -79,6 +80,8 @@ class Prepared:
     problems: list[str]
     needs_approval: bool
     digest: str                     # "" when there are problems: nothing can be approved
+    notes: list[str] = field(default_factory=list)              # how folder names were resolved
+    choices: list[FolderChoice] = field(default_factory=list)   # questions only the user can answer
 
     @property
     def ok(self) -> bool:
@@ -97,6 +100,7 @@ class Prepared:
             lines += [f"    {s}" for s in r.sample]
             if r.count > len(r.sample):
                 lines.append(f"    ... and {r.count - len(r.sample)} more")
+        lines += [f"Folder {n}" for n in self.notes]
         if self.operations:
             lines.append(f"Planned changes ({len(self.operations)}):")
             for o in self.operations:
@@ -185,7 +189,9 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
     to real files, applies the security rules to every one, and returns the exact operations
     plus a digest. Changes nothing on disk. Raises PlanningError if the plan is malformed."""
     order = validate_plan(plan)
+    policy = policy.scoped()               # notes and a lookup cache for THIS preparation only
     by_id = {t.task_id: t for t in plan.tasks}
+    choices: list[FolderChoice] = []
     problems: list[str] = []
     failed: set[str] = set()
     scans: dict[str, ScanResult] = {}
@@ -234,6 +240,8 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
                 changed = changed or task.action in STATE_CHANGING
         except (SecurityError, SelectionError, AnswerError) as exc:
             problems.append(f"{label}: {exc}")
+            if isinstance(exc, AmbiguousFolder):
+                choices.append(exc.choice)
             failed.add(tid)
 
     # Second pass: the full security rules, now with real files instead of references.
@@ -241,6 +249,7 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
     checks = {c.task_id: c for c in report.tasks}
     for c in report.tasks:
         problems += [f"{c.task_id} ({c.action}): {m}" for m in (*c.problems, *c.conflicts)]
+        choices += c.choices
     problems = list(dict.fromkeys(problems))
 
     operations: list[Operation] = []
@@ -253,5 +262,7 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
     if problems:
         operations = []
     digest = "" if problems else compute_digest(plan, operations)
+    unique = list({c.key: c for c in choices}.values())      # one question per name
     return Prepared(plan.plan_id, operations, reads, problems,
-                    any(t.approval_required for t in plan.tasks), digest)
+                    any(t.approval_required for t in plan.tasks), digest,
+                    notes=list(dict.fromkeys(policy.trace or [])), choices=unique)

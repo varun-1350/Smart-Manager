@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")        # unknown fields are errors, not ignored
@@ -35,3 +35,11 @@ class ClearIn(_Body):
 class SettingIn(_Body):
     key: str = Field(min_length=1, max_length=64)
     value: StrictBool           # a real true/false, never "yes" or 1
+
+class ChooseIn(_Body):
+    turn_id: str = Field(min_length=1, max_length=64)
+    index: StrictInt = Field(ge=0, le=50)       # a real whole number, never "1" or true
+
+
+class WorkspaceIn(_Body):
+    path: str | None = Field(default=None, max_length=500)

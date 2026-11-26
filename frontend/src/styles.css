@@ -76,3 +76,17 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .prewrap > .pre { padding-right: 70px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
 .chip { border-radius: 999px; font-size: 13px; }
+.picker { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw);
+  background: var(--panel); border-left: 1px solid var(--line);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18); padding: 14px; overflow-y: auto; z-index: 20;
+  display: flex; flex-direction: column; gap: 8px; }
+.picker-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.picker-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: 10px; }
+.picker-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.picker-name { font-weight: 600; }
+.picker-path { font: 13px/1.4 Consolas, "Cascadia Mono", monospace; overflow-wrap: anywhere;
+  user-select: text; -webkit-user-select: text; }
+.picker-meta { color: var(--muted); font-size: 13px; margin: 6px 0; }
+.shell.with-picker { margin: 0 440px 0 auto; max-width: min(860px, calc(100vw - 440px)); }
+@media (max-width: 760px) { .shell.with-picker { margin: 0 auto; } }

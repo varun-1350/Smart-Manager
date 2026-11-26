@@ -110,6 +110,10 @@ export function HistoryPanel({ onReuse, onClose }) {
 export function SettingsPanel({ onClose }) {
   const [settings, setSettings] = useState([]);
   const [folders, setFolders] = useState([]);
+  const [workspace, setWorkspace] = useState(null); // { path, valid, available }
+  const [draft, setDraft] = useState("");
+  const [note, setNote] = useState("");
+  const [forgetAsk, setForgetAsk] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -120,6 +124,10 @@ export function SettingsPanel({ onClose }) {
     api
       .getInfo()
       .then((d) => setFolders(d.allowed_folders))
+      .catch(() => {});
+    api
+      .getWorkspace()
+      .then(setWorkspace)
       .catch(() => {});
   }, []);
 
@@ -133,6 +141,27 @@ export function SettingsPanel({ onClose }) {
     }
   };
 
+  const saveWorkspace = async (value) => {
+    setError("");
+    setNote("");
+    try {
+      setWorkspace(await api.setWorkspace(value));
+      setDraft("");
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const forget = async () => {
+    setForgetAsk(false);
+    try {
+      const data = await api.forgetFolders();
+      setNote(`Forgot ${data.deleted} remembered folder${data.deleted === 1 ? "" : "s"}.`);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
   return (
     <section className="panel" aria-label="Settings">
       <div className="panel-head">
@@ -140,6 +169,7 @@ export function SettingsPanel({ onClose }) {
         <button onClick={onClose}>Close</button>
       </div>
       {error && <div className="note">{error}</div>}
+      {note && <div className="muted">{note}</div>}
       {settings.map((s) => (
         <div key={s.key} className="setting">
           <label>
@@ -148,6 +178,43 @@ export function SettingsPanel({ onClose }) {
           <div className="muted">{s.description}</div>
         </div>
       ))}
+      {workspace && workspace.available && (
+        <div className="setting">
+          <strong>Workspace</strong>
+          <div className="muted">
+            {workspace.path
+              ? `${workspace.path}${workspace.valid ? "" : " (not available right now)"}`
+              : "Not set. A folder name is looked for here first."}
+          </div>
+          <div className="row">
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Full path, e.g. D:\Work"
+              aria-label="Workspace folder"
+            />
+            <button disabled={!draft.trim()} onClick={() => saveWorkspace(draft.trim())}>
+              Set
+            </button>
+            {workspace.path && <button onClick={() => saveWorkspace(null)}>Clear</button>}
+          </div>
+          {!forgetAsk ? (
+            <div className="row">
+              <button onClick={() => setForgetAsk(true)}>Forget remembered folders…</button>
+            </div>
+          ) : (
+            <div className="note">
+              Forget every folder I remembered? Names that match several places will ask again.
+              <div className="row">
+                <button className="primary" onClick={forget}>
+                  Yes, forget
+                </button>
+                <button onClick={() => setForgetAsk(false)}>No</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       <div className="setting">
         <strong>Folders I can use</strong>
         <ul>

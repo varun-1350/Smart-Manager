@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _V1 = """
 CREATE TABLE IF NOT EXISTS history (
@@ -21,6 +21,19 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_created ON history(created_at);
 CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+_V2 = """
+CREATE TABLE IF NOT EXISTS folder_memory (
+    name_key TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 1,
+    last_used TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
@@ -68,6 +81,9 @@ class Database:
                     f"(schema {version}).")
             if version < 1:
                 conn.executescript(_V1)    # idempotent, so a crash halfway is harmless
+            if version < 2:
+                conn.executescript(_V2)
+            if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _quarantine(self) -> Path:

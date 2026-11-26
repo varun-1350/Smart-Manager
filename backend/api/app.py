@@ -9,8 +9,11 @@ from fastapi import Path as PathParam
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
-from .schemas import (ApproveIn, ClearIn, MessageIn, RejectIn, RunIn, RunUndoIn,
-                      SettingIn, UndoIn)
+from backend.appdirs import resource_dir
+from backend.security.errors import SecurityError
+
+from .schemas import (ApproveIn, ChooseIn, ClearIn, MessageIn, RejectIn, RunIn, RunUndoIn,
+                      SettingIn, UndoIn, WorkspaceIn)
 from .serialize import recovery_to_dict, turn_to_dict, undo_outcomes_to_dict
 
 
@@ -138,7 +141,32 @@ def create_app(assistant, token: str, allowed_hosts=("127.0.0.1", "localhost"),
         except sqlite3.Error as exc:
             raise HTTPException(status_code=503,
                                 detail=f"The history database had a problem: {exc}") from None
+    @router.post("/choose")
+    def choose(body: ChooseIn):
+        with exclusive():
+            return turn_to_dict(assistant.choose(body.turn_id, body.index))
 
+    @router.get("/workspace")
+    def workspace_get():
+        return assistant.workspace_info()
+
+    @router.post("/workspace")
+    def workspace_set(body: WorkspaceIn):
+        with exclusive():
+            try:
+                return assistant.set_workspace(body.path)
+            except SecurityError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            except LookupError:
+                raise HTTPException(status_code=503,
+                                    detail="Folder resolution isn't available.") from None
+
+    @router.post("/folders/forget")
+    def folders_forget(body: ClearIn):
+        if not body.confirm:
+            raise HTTPException(status_code=400, detail="Forgetting needs confirm=true.")
+        with exclusive():
+            return {"deleted": assistant.forget_folders()}
     # History and settings never touch your files, so they don't wait for the run gate.
     @router.get("/history")
     def history_list(limit: int = Query(50, ge=1, le=200),
@@ -176,8 +204,7 @@ def create_app(assistant, token: str, allowed_hosts=("127.0.0.1", "localhost"),
         return {"settings": _guard(store.describe)}
 
     app.include_router(router)
-
-    ui = Path(ui_dir) if ui_dir else Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    ui = Path(ui_dir) if ui_dir else resource_dir() / "frontend" / "dist"
     if (ui / "index.html").is_file():          # mounted last, so it can never shadow /api
         app.mount("/", StaticFiles(directory=ui, html=True), name="ui")
     return app

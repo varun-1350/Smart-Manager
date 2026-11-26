@@ -10,11 +10,12 @@ from pathlib import Path
 import uvicorn
 
 from backend.api.app import create_app
+from backend.appdirs import is_frozen, resource_dir
 from backend.nlp.intent_classifier import ModelNotTrainedError
 from backend.security.errors import SecurityError
 from backend.serve import StartupError, build_assistant
 
-DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+DIST = resource_dir() / "frontend" / "dist"
 
 
 class JsApi:
@@ -75,7 +76,9 @@ def main() -> int:
         webview.create_window("Smart Manager", url, text_select=True, **options)
     except TypeError:        # an older pywebview without this option
         webview.create_window("Smart Manager", url, **options)
-    webview.start()
+    # Packaged: demand Edge WebView2 and fail loudly. Silently falling back to the old Internet
+    # Explorer engine would show a broken page.
+    webview.start(gui="edgechromium" if is_frozen() else None)
     server.should_exit = True
     thread.join(timeout=5)
     return 0

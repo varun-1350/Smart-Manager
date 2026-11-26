@@ -5,13 +5,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.planner.validator import validate_plan
+from backend.resolution.models import AmbiguousFolder
 from backend.schemas.plan import ExecutionPlan
 from backend.schemas.task import Task
 
 from .errors import SecurityError
 from .pathutil import DRIVE_ABS, check_plain_name, is_within, norm, same_path
-from .readrules import read_problems
 from .paths import PathPolicy
+from .readrules import read_problems
 
 MUTATING = frozenset({"move_to_recycle_bin", "move_file", "rename_file", "edit_text_file"})
 _BAD_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")   # control characters (not \n \r \t)
@@ -27,6 +28,7 @@ class TaskCheck:
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)   # would overwrite something: blocks approval
+    choices: list = field(default_factory=list)          # folder questions only the user can answer
 
     @property
     def ok(self) -> bool:
@@ -44,6 +46,12 @@ class PreflightReport:
 
     def problems(self) -> list[str]:
         return [f"{t.task_id} ({t.action}): {p}" for t in self.tasks for p in t.problems]
+
+
+def _problem(c: TaskCheck, exc: SecurityError) -> None:
+    c.problems.append(str(exc))
+    if isinstance(exc, AmbiguousFolder):
+        c.choices.append(exc.choice)
 
 
 # ------------------------------------------------------------ per-path rules
@@ -108,7 +116,7 @@ def _resolve_targets(task: Task, c: TaskCheck, policy: PathPolicy,
             try:
                 found.append(policy.resolve_existing(item, mutating=mutating))
             except SecurityError as exc:
-                c.problems.append(str(exc))
+                _problem(c, exc)
         for path in found:
             c.problems += action_rules(policy, task.action, path)
             c.paths.append(str(path))
@@ -183,21 +191,6 @@ def preflight(plan: ExecutionPlan, policy: PathPolicy,
         try:
             _check_task(task, c, policy, planned, concrete)
         except SecurityError as exc:
-            c.problems.append(str(exc))
-        checks.append(c)
-    return PreflightReport(plan.plan_id, checks)
-    """Check every task against the path and action rules. Never changes anything.
-    Raises PlanningError if the plan itself is malformed."""
-    order = validate_plan(plan)
-    by_id = {t.task_id: t for t in plan.tasks}
-    planned: dict[str, Path] = {}          # folders that earlier tasks will create
-    checks: list[TaskCheck] = []
-    for tid in order:
-        task = by_id[tid]
-        c = TaskCheck(task.task_id, task.action)
-        try:
-            _check_task(task, c, policy, planned)
-        except SecurityError as exc:
-            c.problems.append(str(exc))
+            _problem(c, exc)
         checks.append(c)
     return PreflightReport(plan.plan_id, checks)

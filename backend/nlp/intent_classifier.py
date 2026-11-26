@@ -10,7 +10,9 @@ from sklearn.pipeline import Pipeline
 from .confidence import Confidence, summarize
 from .entity_extractor import mask_entities
 
-MODEL_PATH = Path(__file__).parent / "models" / "intent_model.joblib"
+from backend.appdirs import resource_dir  # noqa: E402
+
+MODEL_PATH = resource_dir() / "backend" / "nlp" / "models" / "intent_model.joblib"
 
 
 class ModelNotTrainedError(RuntimeError):

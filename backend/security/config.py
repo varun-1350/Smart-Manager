@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .errors import SecurityError
 from .pathutil import is_within, same_path
+from backend.appdirs import data_dir, protected_app_paths
 
 KNOWN_FOLDER_NAMES = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos")
 EDITABLE_EXTENSIONS = frozenset({".txt", ".md", ".log", ".csv"})
@@ -71,7 +72,8 @@ def build_config(home=None, project_root=None, folders=(), drives=(),
                  include_default_folders=True, default_scope=None,
                  is_fixed_drive=None) -> SecurityConfig:
     home = Path(home) if home else Path.home()
-    project_root = Path(project_root) if project_root else Path(__file__).resolve().parents[2]
+    explicit_root = project_root is not None
+    project_root = Path(project_root) if project_root else Path(__file__).resolve().parents[2]    
     fixed = is_fixed_drive or _is_fixed_drive
     known = {name: home / name for name in KNOWN_FOLDER_NAMES}
 
@@ -97,6 +99,8 @@ def build_config(home=None, project_root=None, folders=(), drives=(),
     ]
     for root in drive_roots:
         protected += [root / name for name in DRIVE_PROTECTED_NAMES]
+    if not explicit_root:                  # real use: also protect the install and data folders
+        protected += protected_app_paths()
 
     _validate_roots(folder_roots, protected)
     roots = [*folder_roots, *drive_roots]
@@ -130,7 +134,7 @@ def _setting_list(raw: dict, key: str, path: Path) -> list:
 def load_config(path=None, home=None, is_fixed_drive=None) -> SecurityConfig:
     """Settings from data/security.json. A broken file is an error, never a silent fallback."""
     project_root = Path(__file__).resolve().parents[2]
-    path = Path(path) if path else project_root / "data" / "security.json"
+    path = Path(path) if path else data_dir() / "security.json"
     raw: dict = {}
     if path.exists():
         try:
@@ -148,7 +152,7 @@ def load_config(path=None, home=None, is_fixed_drive=None) -> SecurityConfig:
     scope = raw.get("default_scope")
     if scope is not None and not (isinstance(scope, str) and scope.strip()):
         raise SecurityError("'default_scope' must be a folder path.")
-    return build_config(home=home, project_root=project_root,
+    return build_config(home=home,
                         folders=_setting_list(raw, "allowed_roots", path),
                         drives=_setting_list(raw, "allowed_drives", path),
                         include_default_folders=include_defaults, default_scope=scope,

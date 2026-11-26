@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import difflib
 import os
 import re
@@ -14,13 +15,33 @@ from .pathutil import (DRIVE_ABS, check_absolute_text, check_plain_name, is_with
 
 class PathPolicy:
     def __init__(self, config: SecurityConfig,
-                 recent_provider: Callable[[], list] | None = None):
+                 recent_provider: Callable[[], list] | None = None, resolver=None):
         self.config = config
         # Files the conversation touched recently. A bare name may match one of these, but it
         # is only ever a hint: every match still goes through check().
         self.recent_provider = recent_provider or (lambda: [])
+        self.resolver = resolver              # optional FolderResolver (smart folder names)
+        self.choices: dict[str, str] = {}     # folders the user picked for THIS request
+        self.trace: list[str] | None = None   # notes on how names were resolved
+        self.cache: dict | None = None        # one lookup per name per preparation
         self._roots = tuple(Path(os.path.realpath(str(r))) for r in config.allowed_roots)
         self._protected = tuple(Path(os.path.realpath(str(p))) for p in config.protected_paths)
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        return self._roots
+
+    def with_choices(self, mapping: Mapping[str, str]) -> "PathPolicy":
+        """A copy that resolves these names to the folders the user picked."""
+        clone = copy.copy(self)
+        clone.choices = {**self.choices, **mapping}
+        return clone
+
+    def scoped(self) -> "PathPolicy":
+        """A copy with its own notes and lookup cache, for one preparation."""
+        clone = copy.copy(self)
+        clone.trace, clone.cache = [], {}
+        return clone
 
     def is_protected(self, path) -> bool:
         """Cheap test used while scanning: skip anything inside a protected location."""
@@ -52,6 +73,10 @@ class PathPolicy:
         return real
 
     # ------------------------------------------------------- finding by name
+    def _by_resolver(self, name: str) -> Path:
+        return self.resolver.resolve(name, choices=self.choices, trace=self.trace,
+                                     cache=self.cache)
+
     def _recent_matches(self, key: str, folder: bool) -> list[Path]:
         try:
             raw_paths = list(self.recent_provider())
@@ -106,6 +131,8 @@ class PathPolicy:
             hits.setdefault(norm(cand), cand)
         kind = "a folder" if folder else "a file or folder"
         if not hits:
+            if self.resolver is not None and not os.path.splitext(name)[1]:
+                return self._by_resolver(name)      # may be a folder deeper than the top level
             hint = self._suggestions(name, folder)
             raise SecurityError(f"I can't find {kind} called '{name}' in your allowed "
                                 f"folders.{f' Did you mean: {hint}?' if hint else ''} "
@@ -124,7 +151,11 @@ class PathPolicy:
         hits = [p for p in planned.values() if p.name.casefold() == name.casefold()]
         if len(hits) > 1:
             raise SecurityError(f"'{name}' is created more than once in this plan.")
-        return hits[0] if hits else self._find_by_name(name, folder=True)
+        if hits:
+            return hits[0]
+        if self.resolver is not None:
+            return self._by_resolver(name)
+        return self._find_by_name(name, folder=True)
 
     def _resolve_relative(self, rel, planned: Mapping[str, Path] | None = None) -> Path:
         """'Archive\\Hello.txt': the first part is a folder found by name, the rest is

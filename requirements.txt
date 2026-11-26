@@ -1,0 +1,6 @@
+scikit-learn
+joblib
+send2trash
+fastapi
+uvicorn
+pywebview

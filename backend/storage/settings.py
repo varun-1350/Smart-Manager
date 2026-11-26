@@ -18,6 +18,9 @@ SPECS: dict[str, Spec] = {s.key: s for s in (
     Spec("history_enabled", "Save request history",
          "Keeps a list of your requests and what happened, on this computer only. "
          "Turning this off keeps the existing history until you clear it.", True),
+    Spec("remember_folders", "Remember folders I pick",
+         "When a folder name matches more than one place, remember which one you chose and "
+         "reuse it next time (after checking it still exists).", True),
 )}
 
 

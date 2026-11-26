@@ -20,7 +20,10 @@ from backend.nlp.pipeline import analyze
 from backend.nlp.result import NLPStatus
 from backend.planner.builder import build_plan
 from backend.planner.errors import PlanningError
+from backend.resolution.models import FolderChoice
 from backend.schemas.plan import ExecutionPlan
+from backend.security.errors import SecurityError
+from backend.security.pathutil import check_absolute_text
 from backend.security.paths import PathPolicy
 from backend.services.context import SessionContext
 
@@ -33,18 +36,20 @@ ACTION_LABELS = {
     "move_to_recycle_bin": "Move to Recycle Bin", "copy_path_to_clipboard": "Copy path",
     "file_info": "Info", "read_text_file": "Read", "refine_results": "Work out",
 }
+_UNFINISHED = ("needs_approval", "executed", "choose_folder")   # logged later, when they end
 
 
 @dataclass
 class Turn:
     """What the UI shows after one step. kind: clarify | unsupported | error | blocked |
-    needs_approval | executed."""
+    choose_folder | needs_approval | executed | rejected."""
     turn_id: str
     kind: str
     message: str
     digest: str = ""                       # for needs_approval: the UI sends it back to approve
     report: ExecutionReport | None = None
     prepared: Prepared | None = None       # for needs_approval: the structured preview
+    choice: FolderChoice | None = None     # for choose_folder: the candidates to pick from
 
 
 @dataclass
@@ -53,19 +58,33 @@ class _Pending:
     prepared: Prepared
     created: float
     text: str
+    policy: PathPolicy                     # carries the folders the user picked
+
+
+@dataclass
+class _PendingChoice:
+    plan: ExecutionPlan
+    text: str
+    policy: PathPolicy
+    choice: FolderChoice
+    created: float
 
 
 class Assistant:
     def __init__(self, classifier, policy: PathPolicy, journal_dir, backup_dir, *,
-                 tools: Tools | None = None, history=None, pending_ttl: float = 300.0,
-                 clock: Callable[[], float] = time.time,
+                 tools: Tools | None = None, history=None, resolver=None,
+                 pending_ttl: float = 300.0, clock: Callable[[], float] = time.time,
                  today: Callable[[], date] = date.today):
         self.classifier, self.policy = classifier, policy
         self.journal_dir, self.backup_dir = journal_dir, backup_dir
         self.tools, self.pending_ttl = tools, pending_ttl
         self.history = history
+        self.resolver = resolver
+        if resolver is not None:
+            self.policy.resolver = resolver            # smart folder names are now on
         self._clock, self._today = clock, today
         self._pending: dict[str, _Pending] = {}
+        self._choosing: dict[str, _PendingChoice] = {}
         self._lock = threading.Lock()          # one execution at a time
         self._cancel = threading.Event()
         self._last: tuple[ExecutionReport, object] | None = None
@@ -81,16 +100,17 @@ class Assistant:
 
     def _purge(self) -> None:
         now = self._clock()
-        for tid in [t for t, p in self._pending.items() if now - p.created > self.pending_ttl]:
-            del self._pending[tid]
-        while len(self._pending) > MAX_PENDING:
-            del self._pending[min(self._pending, key=lambda t: self._pending[t].created)]
+        for store in (self._pending, self._choosing):
+            for tid in [t for t, p in store.items() if now - p.created > self.pending_ttl]:
+                del store[tid]
+            while len(store) > MAX_PENDING:
+                del store[min(store, key=lambda t: store[t].created)]
 
     # -------------------------------------------------------------- steps
     def handle(self, text) -> Turn:
         """Text in. Nothing is changed here unless the plan needs no approval."""
         turn = self._handle(text)
-        if turn.kind not in ("needs_approval", "executed"):   # those are logged when they finish
+        if turn.kind not in _UNFINISHED:
             self._log(text, turn)
         return turn
 
@@ -110,19 +130,68 @@ class Assistant:
 
         try:
             plan = build_plan(nlp, today=self._today(), subject=self.context.subject())
-            prepared = prepare(plan, self.policy)
         except PlanningError as exc:
             return self._turn("error", str(exc))
+        return self._continue(text, plan, self.policy)
+
+    def _continue(self, text: str, plan: ExecutionPlan, policy: PathPolicy) -> Turn:
+        """Prepare a plan and decide what happens next: ask which folder, ask for approval,
+        run it, or refuse. Used for a new request and again after each folder choice."""
+        try:
+            prepared = prepare(plan, policy)
+        except PlanningError as exc:
+            return self._turn("error", str(exc))
+        if prepared.choices:
+            return self._ask(text, plan, prepared, policy)
         if not prepared.ok:
             return self._turn("blocked", "I can't do that:\n"
                               + "\n".join(f"- {p}" for p in prepared.problems))
         if not prepared.needs_approval:
-            return self._run(plan, None, text, prepared)
-
+            return self._run(plan, None, text, prepared, policy)
         turn = self._turn("needs_approval", prepared.summary(), digest=prepared.digest,
                           prepared=prepared)
-        self._pending[turn.turn_id] = _Pending(plan, prepared, self._clock(), text)
+        self._pending[turn.turn_id] = _Pending(plan, prepared, self._clock(), text, policy)
         self._purge()
+        return turn
+
+    def _ask(self, text: str, plan: ExecutionPlan, prepared: Prepared, policy: PathPolicy) -> Turn:
+        choice = prepared.choices[0]               # one question at a time
+        if choice.key in policy.choices:           # already answered: never ask in a loop
+            return self._turn("blocked", "I can't do that:\n"
+                              + "\n".join(f"- {p}" for p in prepared.problems))
+        turn = self._turn("choose_folder", choice.message, choice=choice)
+        self._choosing[turn.turn_id] = _PendingChoice(plan, text, policy, choice, self._clock())
+        self._purge()
+        return turn
+
+    def choose(self, turn_id: str, index) -> Turn:
+        """The user picked one of the folders offered by a choose_folder turn. The index
+        refers to the server's own list, so a client can't supply a path."""
+        self._purge()
+        pending = self._choosing.get(turn_id)
+        if pending is None:
+            return self._turn("error", "That question is no longer waiting for an answer. "
+                                       "It may have expired.")
+        candidates = pending.choice.candidates
+        if type(index) is not int or not 0 <= index < len(candidates):
+            return self._turn("error", "That isn't one of the folders I offered. "
+                                       "Nothing was done.")
+        del self._choosing[turn_id]                # one answer, one use
+        picked = candidates[index]
+        try:                                       # it may have been deleted or changed since
+            real = self.policy.check(picked.path, mutating=False, must_exist=True)
+            if not real.is_dir():
+                raise SecurityError(f"'{real}' isn't a folder.")
+        except SecurityError as exc:
+            turn = self._turn("error", f"{exc} Nothing was changed.")
+            self._log(pending.text, turn, plan_id=pending.plan.plan_id)
+            return turn
+        if self.resolver is not None:
+            self.resolver.memory.remember(pending.choice.key, str(real))
+        policy = pending.policy.with_choices({pending.choice.key: str(real)})
+        turn = self._continue(pending.text, pending.plan, policy)
+        if turn.kind not in _UNFINISHED:
+            self._log(pending.text, turn, plan_id=pending.plan.plan_id)
         return turn
 
     def approve(self, turn_id: str, digest: str) -> Turn:
@@ -136,7 +205,8 @@ class Assistant:
             return self._turn("error", "That approval doesn't match what was shown. "
                                        "Nothing was done.")
         del self._pending[turn_id]               # one approval, one run
-        return self._run(pending.plan, grant(pending.prepared), pending.text, pending.prepared)
+        return self._run(pending.plan, grant(pending.prepared), pending.text,
+                         pending.prepared, pending.policy)
 
     def reject(self, turn_id: str) -> None:
         pending = self._pending.pop(turn_id, None)
@@ -144,6 +214,12 @@ class Assistant:
             self._log(pending.text, self._turn("rejected", "You rejected this request. "
                                                            "Nothing was changed."),
                       plan_id=pending.plan.plan_id)
+            return
+        waiting = self._choosing.pop(turn_id, None)
+        if waiting is not None:
+            self._log(waiting.text, self._turn("rejected", "No folder was chosen. "
+                                                           "Nothing was changed."),
+                      plan_id=waiting.plan.plan_id)
 
     def request_cancel(self) -> None:
         self._cancel.set()
@@ -160,6 +236,7 @@ class Assistant:
             journal=journal, changed=bool(report and report.changed_something))
         if problem and report is not None:
             report.warnings.append(problem)
+
     def progress(self) -> dict:
         """What the running request is doing right now. Safe to call at any time."""
         with self._plock:
@@ -189,7 +266,8 @@ class Assistant:
         with self._plock:
             self._progress["running"] = False
 
-    def _run(self, plan: ExecutionPlan, approval, text: str, prepared: Prepared) -> Turn:
+    def _run(self, plan: ExecutionPlan, approval, text: str, prepared: Prepared,
+             policy: PathPolicy) -> Turn:
         if not self._lock.acquire(blocking=False):
             return self._turn("error", "Another request is still running. Please wait for it.")
         try:
@@ -197,7 +275,7 @@ class Assistant:
             self._progress_begin(plan, prepared)
             journal = FileJournal(self.journal_dir)
             try:
-                report = execute(plan, self.policy, approval, tools=self.tools, journal=journal,
+                report = execute(plan, policy, approval, tools=self.tools, journal=journal,
                                  backup_dir=self.backup_dir, cancel=self._cancel.is_set,
                                  on_progress=self._progress_update)
             except (ApprovalError, PlanningError) as exc:
@@ -219,6 +297,40 @@ class Assistant:
         finally:
             self._progress_end()
             self._lock.release()
+
+    # ---------------------------------------------------- workspace and memory
+    def workspace_info(self) -> dict:
+        if self.resolver is None:
+            return {"available": False, "path": None, "valid": False}
+        raw = self.resolver.workspace.get()
+        valid = False
+        if raw:
+            try:
+                valid = self.policy.check(raw, mutating=False, must_exist=True).is_dir()
+            except SecurityError:
+                valid = False
+        return {"available": True, "path": raw, "valid": valid}
+
+    def set_workspace(self, text) -> dict:
+        """Set (or, with an empty value, clear) the folder searched first. It must be a real
+        folder inside the allowed folders, and not a whole drive."""
+        if self.resolver is None:
+            raise LookupError("Folder resolution isn't set up.")
+        if text is None or not str(text).strip():
+            self.resolver.workspace.clear()
+            return self.workspace_info()
+        full = Path(check_absolute_text(str(text).strip()))
+        real = self.policy.check(full, mutating=False, must_exist=True)
+        if not real.is_dir():
+            raise SecurityError(f"'{real}' isn't a folder.")
+        if real.parent == real:
+            raise SecurityError("Please choose a folder, not a whole drive.")
+        self.resolver.workspace.set(str(real))
+        return self.workspace_info()
+
+    def forget_folders(self) -> int:
+        return self.resolver.memory.clear() if self.resolver is not None else 0
+
     # --------------------------------------------------------------- undo
     def undo_preview(self) -> list[str]:
         if self._last is None:
@@ -252,7 +364,6 @@ class Assistant:
             return outcomes
         finally:
             self._lock.release()
-    
 
     # ----------------------------------------------------------- recovery
     def interrupted(self) -> tuple[list[RecoveryReport], list[str]]:

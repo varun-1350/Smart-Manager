@@ -57,6 +57,12 @@ export function ApprovalCard({ item, busy, onApprove, onReject }) {
             {r.truncated ? " (stopped early: too many matches)" : ""}
           </div>
         ))}
+      {preview &&
+        (preview.notes || []).map((n, i) => (
+          <div key={`n${i}`} className="muted">
+            Folder {n}
+          </div>
+        ))}
       {preview && (
         <ul className="ops">
           {shown.map((o, i) => (

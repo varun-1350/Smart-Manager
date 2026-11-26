@@ -9,6 +9,8 @@ from backend.execution.report import ExecutionReport
 from backend.execution.undo import UndoOutcome, describe_step
 from backend.services.assistant import Turn
 from backend.execution.prepare import Prepared
+from backend.execution.answers import fmt_time
+from backend.resolution.models import FolderChoice
 
 
 def _dump(model) -> dict:
@@ -28,6 +30,15 @@ def report_to_dict(r: ExecutionReport) -> dict:
         "undo_available": bool(r.undo_steps()),
     }
 
+def choice_to_dict(c: FolderChoice) -> dict:
+    return {"name": c.name, "kind": c.kind, "message": c.message,
+            "candidates": [{"index": i, "name": x.name, "path": x.path, "parent": x.parent,
+                            "found_in": x.found_in, "match": x.match, "score": round(x.score, 2),
+                            "modified_text": fmt_time(x.modified), "items": x.items,
+                            "items_capped": x.items_capped}
+                           for i, x in enumerate(c.candidates)]}
+
+
 def preview_to_dict(p: Prepared) -> dict:
     return {
         "reads": [{"task_id": r.task_id, "action": r.action, "scope": r.scope,
@@ -38,6 +49,7 @@ def preview_to_dict(p: Prepared) -> dict:
                         "source": o.source, "destination": o.destination, "risk": o.risk,
                         "warnings": list(o.warnings)} for o in p.operations],
         "needs_approval": p.needs_approval,
+        "notes": list(p.notes),
     }
 
 
@@ -45,8 +57,8 @@ def turn_to_dict(t: Turn) -> dict:
     return {"turn_id": t.turn_id, "kind": t.kind, "message": t.message, "digest": t.digest,
             "report": report_to_dict(t.report) if t.report else None,
             "preview": (preview_to_dict(t.prepared)
-                        if t.prepared is not None and t.kind == "needs_approval" else None)}
-
+                        if t.prepared is not None and t.kind == "needs_approval" else None),
+            "choice": choice_to_dict(t.choice) if t.choice is not None else None}
 def undo_outcomes_to_dict(outcomes: list[UndoOutcome]) -> list[dict]:
     return [{"description": describe_step(o.step), "status": o.status, "message": o.message}
             for o in outcomes]

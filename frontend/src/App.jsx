@@ -10,6 +10,7 @@ import {
   UndoResult,
 } from "./components.jsx";
 import { HistoryPanel, SettingsPanel } from "./panels.jsx";
+import { FolderPicker } from "./picker.jsx";
 import { buildTranscript } from "./transcript.js";
 
 let nextId = 1;
@@ -29,6 +30,7 @@ export default function App() {
   const [dialog, setDialog] = useState(null);
   const [panel, setPanel] = useState(null); // null | "history" | "settings"
   const [progress, setProgress] = useState(null);
+  const [choice, setChoice] = useState(null); // an unanswered "which folder?" 
   const [chatCopy, setChatCopy] = useState("");
   const [recovery, setRecovery] = useState({ reports: [], errors: [] });
   const endRef = useRef(null);
@@ -138,7 +140,10 @@ export default function App() {
 
   const showTurn = useCallback(
     (turn) => {
-      if (turn.kind === "needs_approval") {
+      if (turn.kind === "choose_folder") {
+        setChoice({ turn_id: turn.turn_id, ...turn.choice });
+        add({ role: "assistant", kind: "choose_folder", text: turn.message });
+      } else if (turn.kind === "needs_approval") {
         add({ role: "assistant", kind: "approval", turn, state: "waiting" });
       } else if (turn.kind === "executed") {
         add({ role: "assistant", kind: "result", turn });
@@ -161,6 +166,11 @@ export default function App() {
     }
     recall.pos = -1;
     add({ role: "user", text: value });
+    if (choice) {                       // a new request replaces an unanswered folder question
+      const pending = choice;
+      setChoice(null);
+      await run(() => api.reject(pending.turn_id));
+    }
     const turn = await run(() => api.sendMessage(value));
     if (turn) {
       showTurn(turn);
@@ -185,6 +195,26 @@ export default function App() {
         setText(recall.list[recall.pos]);
       }
     }
+  };
+
+  const chooseFolder = async (index) => {
+    const current = choice;
+    setChoice(null);
+    const turn = await run(() => api.chooseFolder(current.turn_id, index));
+    if (!turn) {
+      setChoice(current); // the call failed; the question is still open
+      return;
+    }
+    add({ role: "assistant", kind: "info", text: `Using ${current.candidates[index].path}` });
+    showTurn(turn);
+    if (turn.kind === "executed") await refreshUndo();
+  };
+
+  const dismissChoice = async () => {
+    const current = choice;
+    setChoice(null);
+    await run(() => api.reject(current.turn_id));
+    add({ role: "assistant", kind: "info", text: "Okay, nothing was changed." });
   };
 
   const approve = async (item) => {
@@ -298,7 +328,7 @@ export default function App() {
   };
 
   return (
-    <main className="shell">
+    <main className={choice ? "shell with-picker" : "shell"}>
       <header>
         <h1>Smart Manager</h1>
         <span className="muted">Local and offline</span>
@@ -308,7 +338,7 @@ export default function App() {
         </button>
         <button
           onClick={() => setItems([])}
-          disabled={busy || waitingForYou || items.length === 0}
+          disabled={busy || waitingForYou || Boolean(choice) || items.length === 0}
           title="Clears this screen only. History and undo are not affected."
         >
           New chat
@@ -379,6 +409,14 @@ export default function App() {
         <div ref={endRef} />
       </section>
 
+      {choice && (
+        <FolderPicker
+          choice={choice}
+          busy={busy}
+          onChoose={chooseFolder}
+          onCancel={dismissChoice}
+        />
+      )}
       <form className={panel ? "composer hidden" : "composer"} onSubmit={submit}>
         <input
           ref={inputRef}

@@ -29,7 +29,9 @@
 - Questions: counts, sizes, dates, "the N largest/newest", sorted lists, and "how big is it".
 - Follow-up steps in one sentence: "list files in Archive and count them".
 - Reading: "give me the contents of notes.txt" (text files only, first part of long files).
----
+- Folder names: "list files in Archive". Full paths still work and are never searched.
+  If several folders share a name, a side panel lets you pick; your pick is remembered.
+  Set a workspace in Settings to make that folder win.
 
 ## Architecture at a Glance
 Smart Manager processes natural language through a defensive 9-stage pipeline:
@@ -299,3 +301,17 @@ Smart-Manager/
 
 This project is licensed under the [MIT License](LICENSE).
 
+
+## Install the packaged app (Windows)
+1. Unzip SmartManager-<version>.zip anywhere (not into a folder you want Smart Manager to manage).
+2. Run SmartManager.exe. It needs the free Microsoft Edge WebView2 Runtime (already present on
+   current Windows 10/11). It never uses the internet.
+3. Your settings live in %LOCALAPPDATA%\SmartManager (security.json, history, safety journal,
+   backups). By default it may use Desktop, Documents, Downloads, Pictures, Music and Videos.
+   Edit security.json there to change that, then restart.
+4. Check the download: Get-FileHash SmartManager-<version>.zip -Algorithm SHA256
+
+## Build it yourself
+pip install -r requirements-dev.txt
+scripts\build.ps1            # tests, model, UI, package, self-check, zip
+scripts\build.ps1 -DebugConsole   # shows a console, for diagnosing a failed build

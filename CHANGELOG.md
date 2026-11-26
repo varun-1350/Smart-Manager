@@ -116,6 +116,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sorts newest first.
 - Text to write no longer needs quotes when the sentence clearly ends with a file.
 - Typos in folder names suggest the closest real folder.
+### Added
+- Packaged Windows app (PyInstaller, folder build) with a build script, a self-check that runs
+  against the packaged exe, a zip and a SHA-256 checksum.
+- The app's data now lives in %LOCALAPPDATA%\SmartManager when packaged (unchanged in
+  development). The install and data folders are always protected from requests.
+- One running copy at a time, a log file, and clear messages when the app can't start.
 ### Changed
 - Rename keeps the extension unless you give one, never overwrites, and never moves.
 - A trailing "in" or "to" in a request is ignored.
@@ -133,3 +139,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reading text files: "give me the contents of Hello.txt". Large files show the start only.
   Binary files, non-text types and files that look like they hold passwords or keys are refused.
   Contents are shown in the window and never saved to history or the journal.
+
+### Added
+- Smart folder names: say "Archive" instead of a full path. The workspace is searched first,
+  then your allowed folders, then whole drives. The search is bounded (depth, 20,000
+  listings, 3 seconds) and never follows links or enters protected folders.
+- One match is used automatically. Several matches open a right-hand panel with each
+  folder's full path, parent, size and date, and you choose. Typos and abbreviations are
+  offered in the same panel and never chosen for you.
+- The folder you pick is remembered for that name and re-checked every time. A deleted or
+  no-longer-allowed folder is forgotten. Remembering can be turned off in Settings.
+- Settings: choose a workspace folder, forget remembered folders.
+- Approval cards show how each folder name was resolved.
+### Changed
+- Database schema 2 (adds folder memory and the workspace). Upgrades automatically.

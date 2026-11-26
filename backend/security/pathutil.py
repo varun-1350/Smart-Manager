@@ -2,8 +2,22 @@ from __future__ import annotations
 
 import os
 import re
-
+import stat
 from .errors import SecurityError
+
+
+_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_LINK_TAGS = {getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C),
+              getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)}
+
+
+def is_link(st: os.stat_result) -> bool:
+    """Symlinks and junctions. Cloud placeholders (OneDrive) are other reparse types."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if getattr(st, "st_file_attributes", 0) & _REPARSE:
+        return getattr(st, "st_reparse_tag", 0) in _LINK_TAGS
+    return False
 
 _ILLEGAL = re.compile(r'[<>"|?*\x00-\x1f]')
 _RESERVED = frozenset({"con", "prn", "aux", "nul",

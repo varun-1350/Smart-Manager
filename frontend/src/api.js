@@ -70,3 +70,7 @@ export const getSettings = () => call("/settings");
 export const setSetting = (key, value) => call("/settings", "POST", { key, value });
 export const getProgress = () => call("/progress");
 export const getInfo = () => call("/info");
+export const chooseFolder = (turn_id, index) => call("/choose", "POST", { turn_id, index });
+export const getWorkspace = () => call("/workspace");
+export const setWorkspace = (path) => call("/workspace", "POST", { path });
+export const forgetFolders = () => call("/folders/forget", "POST", { confirm: true });

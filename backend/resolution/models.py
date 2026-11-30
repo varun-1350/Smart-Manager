@@ -39,3 +39,22 @@ class AmbiguousFolder(SecurityError):
     def __init__(self, choice: FolderChoice, detail: str):
         super().__init__(detail)
         self.choice = choice
+
+@dataclass(frozen=True)
+class ClashCandidate:
+    source: str            # the file being moved
+    existing: str          # what is already at the destination
+    existing_is_dir: bool
+    existing_size: int | None
+    existing_modified: float
+    source_size: int | None
+    source_modified: float
+    suggested_name: str    # what "keep both" would call it
+
+
+@dataclass(frozen=True)
+class NameClash:
+    count: int
+    clashes: tuple[ClashCandidate, ...]     # at most MAX_SHOWN, for display
+    shown: int
+    message: str

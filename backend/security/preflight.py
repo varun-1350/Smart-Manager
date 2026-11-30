@@ -1,17 +1,19 @@
 from __future__ import annotations
-
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.planner.validator import validate_plan
 from backend.resolution.models import AmbiguousFolder
+from backend.tools.filesystem.naming import free_name
 from backend.schemas.plan import ExecutionPlan
 from backend.schemas.task import Task
 
 from .errors import SecurityError
 from .pathutil import DRIVE_ABS, check_plain_name, is_within, norm, same_path
 from .paths import PathPolicy
+from backend.tools.filesystem.textedit import preview_edit
 from .readrules import read_problems
 
 MUTATING = frozenset({"move_to_recycle_bin", "move_file", "rename_file", "edit_text_file"})
@@ -29,6 +31,7 @@ class TaskCheck:
     warnings: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)   # would overwrite something: blocks approval
     choices: list = field(default_factory=list)          # folder questions only the user can answer
+    clash_items: list = field(default_factory=list)      # (source, existing) pairs awaiting a decision
 
     @property
     def ok(self) -> bool:
@@ -87,6 +90,9 @@ def _items(task: Task) -> list:
         return p["targets"]
     return [p["target"]] if "target" in p else []
 
+def _different_drive(a, b) -> bool:
+    drive = lambda p: os.path.splitdrive(os.path.abspath(str(p)))[0].casefold()
+    return drive(a) != drive(b)
 
 def _folder_spec(text: str) -> dict:
     if DRIVE_ABS.match(text):
@@ -150,19 +156,36 @@ def _check_task(task: Task, c: TaskCheck, policy: PathPolicy, planned: dict[str,
         for key in ("text", "old_text", "new_text"):
             if key in p and (len(p[key]) > cfg.max_edit_chars or _BAD_TEXT.search(p[key])):
                 c.problems.append(f"The '{key}' is too long or contains control characters.")
+        for t in targets:                 # files from earlier steps aren't resolved yet: skipped
+            if t.is_file() and t.suffix.lower() in cfg.editable_extensions:
+                c.problems += preview_edit(t, p["operation"], text=p.get("text"),
+                                           old_text=p.get("old_text"), new_text=p.get("new_text"))
 
     elif a == "move_file":
         dest = policy.resolve_folder(_folder_spec(p["destination"]), planned)
         c.destination = str(dest)
         for t in targets:
-            if t.is_dir() and is_within(dest, t):
+            if t.is_dir() and _different_drive(t, dest):
+                c.problems.append(f"Moving the folder '{t.name}' to another drive isn't supported yet.")
+            elif t.is_dir() and is_within(dest, t):
                 c.problems.append(f"Can't move '{t.name}' into itself.")
             elif same_path(t.parent, dest):
                 c.warnings.append(f"'{t.name}' is already in that folder.")
             elif (dest / t.name).exists():
                 msg = f"'{t.name}' already exists in '{dest}'."
-                c.warnings.append(msg + " This needs a decision before it runs.")
-                c.conflicts.append(msg)
+                key = (str(t), str(dest / t.name))
+                if key in policy.clash_decisions:             # the user already decided
+                    mode = policy.clash_decisions[key]
+                    if mode == "skip":
+                        c.warnings.append(f"'{t.name}' will be left where it is.")
+                    elif mode == "replace" and (dest / t.name).is_dir():
+                        c.problems.append(f"'{t.name}' is a folder, so I won't replace it.")
+                    elif mode == "keep_both":
+                        c.warnings.append(f"'{t.name}' will be saved as '{free_name(dest, t.name)}'.")
+                else:
+                    c.warnings.append(msg + " This needs a decision before it runs.")
+                    c.conflicts.append(msg)
+                    c.clash_items.append((str(t), str(dest / t.name)))
 
     elif a == "rename_file":
         new = check_plain_name(p["new_name"], "new name")

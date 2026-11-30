@@ -37,6 +37,8 @@ class Entities:
     details: bool = False                                # "with dates", "with sizes"
     info: list[str] = field(default_factory=list)        # asked: size, created, modified, type
 
+    deep: bool = False                                   # "including subfolders"
+
     def has_target(self, has_previous: bool = False, has_subject: bool = False) -> bool:
         """True if the user pointed at something to act on.
 

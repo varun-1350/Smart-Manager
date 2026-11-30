@@ -499,3 +499,12 @@ def clf():
 def test_the_real_model_understands_the_reported_phrases(clf, text):
     # If one fails, add the phrasing to training/manual_intents.json and retrain.
     assert analyze(text, clf, has_subject=True).status == NLPStatus.OK
+
+def test_an_edit_approval_only_covers_the_file_you_were_shown(env):
+    run_ok(env, "create a new text file in Archive named Hello.txt")
+    turn = env.assistant.handle("write bye in Hello.txt in Archive")
+    assert turn.kind == "needs_approval"
+    (env.archive / "Hello.txt").write_bytes(b"changed behind your back")
+    result = env.assistant.approve(turn.turn_id, turn.digest)
+    assert result.kind == "error" and "changed" in result.message
+    assert (env.archive / "Hello.txt").read_bytes() == b"changed behind your back"

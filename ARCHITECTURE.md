@@ -34,10 +34,10 @@ flowchart TD
 
 ## 2. Pipeline Subsystems Breakdown
 
-### 2.1 Input Validation (`backend/input_validation/`)
-- **Primary Module**: `validator.py`
+### 2.1 Input Validation (`backend/input_validation/`, `backend/services/assistant.py`)
+- **Primary Modules**: `validator.py`, `assistant.py`
 - **Responsibilities**:
-  - Enforces character bounds (`MAX_INPUT_CHARS = 1000`).
+  - Enforces character bounds (`MAX_INPUT_CHARS = 4000`).
   - Guards against null byte injections (`\x00`) and unprintable control characters.
   - Sanitizes user input before passing it downstream to linguistic and planning layers.
 
@@ -58,39 +58,43 @@ flowchart TD
   - `dates.py`: Computes absolute ISO timestamps from natural relative date queries (*"older than 30 days"*, *"last month"*, *"2026-10-01"*).
   - `validator.py`: Verifies plan semantics, cyclical dependencies, and missing parameters.
 
-### 2.4 Preflight Security & Policy Engine (`backend/security/`)
+### 2.4 Preflight Security, Folder Resolution & Policy Engine (`backend/security/`, `backend/resolution/`)
 - **Key Modules**:
-  - `config.py` & `SecurityConfig`: Loads configuration from `data/security.json` or sandbox arguments. Identifies allowed folder roots (`allowed_roots`), default scopes (`default_scope`), and whole-drive allowances (`allowed_drives`).
-  - `paths.py` & `PathPolicy`: Validates every target path against containment rules (`is_within`). Rejects any path escaping allowed roots or pointing into system-reserved locations.
-  - `rules.py` & `preflight.py`:
+  - `config.py` & `SecurityConfig`: Loads configuration from `data/security.json` (or `%LOCALAPPDATA%\SmartManager\security.json` when packaged) or `--sandbox` arguments. Identifies allowed folder roots (`allowed_roots`), default scopes (`default_scope`), and whole-drive allowances (`allowed_drives`).
+  - `paths.py` & `PathPolicy`: Validates every target path against containment rules (`is_within`). Rejects any path escaping allowed roots or pointing into system-reserved locations or the app's own install/data folders.
+  - `resolution/` (`finder.py`, `matching.py`, `memory.py`, `resolver.py`): Resolves bare folder names (workspace first, then `allowed_roots`, then drives) with bounded traversal (depth, 20,000 listings, 3s timeout, no symlinks). Ambiguous matches or typos trigger a `choose_folder` turn; user choices are remembered in SQLite and re-validated on reuse.
+  - `preflight.py` & `readtext.py`:
     - Blocks dangerous executable file extensions (`.exe`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.reg`, etc.) from being opened, created, or targeted for rename.
-    - Restricts text editing to safe document types (`.txt`, `.md`, `.log`, `.csv`).
+    - Restricts text editing to safe document types (`.txt`, `.md`, `.log`, `.csv`), validating UTF-8 encoding, binary/oversized status, mixed line endings, target text presence, and read-only attributes during preview.
+    - Restricts `read_text_file` to non-binary, non-credential text files; contents are never persisted to history or journals.
     - Calculates the composite risk level (`LOW`, `MEDIUM`, `HIGH`, `DESTRUCTIVE`).
 
-### 2.5 Execution Engine & File Journal (`backend/execution/`)
+### 2.5 Execution Engine, Name-Clash Resolution & File Journal (`backend/execution/`)
 - **Key Modules**:
   - `engine.py`: Sequentially executes planned tasks using tool adapters (`backend/tools/filesystem/`).
-  - `prepare.py`: Produces a `Prepared` plan preview containing atomic `Operation` descriptors and an HMAC SHA-256 digest (`Prepared.digest`).
+  - `prepare.py`: Produces a `Prepared` plan preview containing atomic `Operation` descriptors, an HMAC SHA-256 digest (`Prepared.digest`), and destination name-clash detection (`NameClash`).
+  - `Assistant.resolve_clash`: Handles `name_clash` turns with global or per-file choices across `keep_both` (auto-numbered via `naming.py`), `replace` (moves existing target to Recycle Bin, blocked for hidden clashes beyond `MAX_CLASHES_SHOWN`), `skip` (omits clashing operations; returns a `rejected` turn if all operations are skipped), and `cancel`. Validates inputs before consuming the pending clash turn.
   - `approval.py`: Validates that the user approved the exact plan presented, comparing cryptographic digests to guard against race conditions or mid-flight tampering.
   - `file_journal.py`: Writes append-only transaction records to `data/journal/<timestamp>-<run_id>.jsonl`. Tracks start, progress, outcome, and undo metadata.
   - `report.py`: Produces structured execution summaries (`ExecutionReport`) with status, execution duration, items changed, and non-fatal warnings.
 
-### 2.6 Undo & Crash Recovery Subsystem (`backend/execution/undo.py`, `recovery.py`)
-- **Instant Undo**:
-  - Reverses file movements by returning moved items to their original absolute paths.
-  - Reverses text file modifications by restoring pre-modification snapshots stored in `data/backups/`.
-  - Reverses folder creation if empty.
-  - Reverses rename operations by restoring original names.
-- **Crash Recovery**:
+### 2.6 Undo, Crash Recovery & Storage Maintenance (`backend/execution/undo.py`, `undostack.py`, `recovery.py`, `backend/maintenance.py`)
+- **Persistent Undo Stack (`undostack.py`)**:
+  - Rebuilt from safety journals on startup (up to the last 10 changes within 30 days, newest first).
+  - Reverses file movements, text file edits (via `data/backups/` snapshots), empty folder creations, and renames.
+  - Failed undo steps (e.g., locked files) remain on the stack for retry; unrecoverable entries can be dismissed via "Forget this change".
+- **Crash Recovery (`recovery.py`)**:
   - On application startup, `find_interrupted` scans `data/journal/` for incomplete sessions (e.g. from power cuts or sudden process termination).
-  - Categorizes task states into known finished, known failed, and undetermined states.
-  - Computes reversible steps and offers one-click recovery or rollback via UI and CLI.
+  - Categorizes task states into known finished, known failed, and undetermined states, offering one-click recovery or rollback via UI and CLI.
+- **Storage Maintenance (`maintenance.py`)**:
+  - Reports disk usage across journals, backups, and SQLite history, and supports confirmed or automatic 90-day cleanup while protecting journals/backups referenced by interrupted runs or active undo entries.
 
 ### 2.7 Storage & Audit Subsystem (`backend/storage/`)
 - **Key Modules**:
-  - `db.py`: SQLite connection manager using thread-local connections and auto-quarantine upon corruption detection.
+  - `db.py`: SQLite connection manager (Schema v2 with folder memory and workspace support) using thread-local connections and auto-quarantine upon corruption detection.
   - `history.py`: Stores requests, execution statuses, plans, journals, and change flags. Provides pagination (`before_id`, `limit`) and audit clearing.
-  - `settings.py`: Stores user preferences (such as `history_enabled`).
+  - `feedback.py`: Persists optional user feedback on assistant turns for offline NLP evaluation/training.
+  - `settings.py`: Stores user preferences (such as `history_enabled`, workspace folder, folder memory toggle, and auto-cleanup toggle).
 - **Resilience Principle**: A storage failure never aborts filesystem execution; storage errors degrade gracefully into non-blocking warnings.
 
 ---
@@ -114,8 +118,11 @@ flowchart TD
 - Built with React 18 and Vite.
 - Modular component layout:
   - `App.jsx`: State orchestrator, token negotiation, command input, keyboard history recall (Up/Down arrow navigation).
-  - `components.jsx`: `ApprovalCard`, `ProgressCard`, `ResultCard`, `UndoDialog`, `RecoveryPanel`.
-  - `panels.jsx`: Slide-out `HistoryPanel` (search, pagination, audit clear) and `SettingsPanel`.
+  - `components.jsx`: `ApprovalCard`, `ProgressCard`, `ResultView`, `UndoDialog`, `RecoveryPanel`.
+  - `clash.jsx`: `ClashPanel` right-hand drawer for resolving destination filename collisions (`keep_both`, `replace`, `skip`, `cancel`, per-file overrides).
+  - `picker.jsx`: `FolderPicker` right-hand drawer for disambiguating smart folder matches and typos.
+  - `panels.jsx` & `storage.jsx`: Slide-out `HistoryPanel` (search, pagination, audit clear) and `SettingsPanel` (workspace, folder memory, storage maintenance).
+  - `sidebar.jsx`, `actions.jsx`, `feedback.jsx`, `icons.jsx`, `format.js`: Collapsible navigation sidebar, per-message actions, feedback controls, inline SVG icons, and human-friendly formatting.
   - `transcript.js`: Formatted chat transcript generation for session exporting and auditing.
   - `clipboard.js`: Safe clipboard copy integration.
 

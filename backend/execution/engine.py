@@ -63,18 +63,20 @@ def guard(policy: PathPolicy, op: Operation) -> list[str]:
     return problems
 
 
-def _dispatch(op: Operation, tools: Tools, backup_dir) -> ToolResult:
+def _dispatch(op: Operation, tools: Tools, backup_dir, cancel=None) -> ToolResult:
     a = op.action
     if a == "create_folder":
         return tools.create_folder(op.destination)
     if a == "create_text_file":
         return tools.create_text_file(op.destination)
     if a in ("move_file", "rename_file"):
-        return tools.move_path(op.source, op.destination, action=a)
+        return tools.move_path(op.source, op.destination, action=a, cancel=cancel)
     if a == "move_to_recycle_bin":
         return tools.move_to_recycle_bin(op.source)
     if a == "edit_text_file":
         detail = dict(op.detail)
+        detail.pop("fingerprint", None)          # for the approval digest only, not a tool argument
+        detail.pop("occurrences", None)
         operation = detail.pop("operation")
         return tools.edit_text(op.source, operation, backup_dir=backup_dir, **detail)
     if a == "open_file":
@@ -85,7 +87,7 @@ def _dispatch(op: Operation, tools: Tools, backup_dir) -> ToolResult:
 
 
 def _run_op(idx: int, op: Operation, policy: PathPolicy, tools: Tools, journal: Journal,
-            backup_dir, warnings: list[str]) -> OperationOutcome:
+            backup_dir, warnings: list[str], cancel=None) -> OperationOutcome:
     def outcome(status: str, message: str, **kw) -> OperationOutcome:
         return OperationOutcome(index=idx, task_id=op.task_id, action=op.action,
                                 description=op.describe(), status=status, message=message, **kw)
@@ -106,7 +108,7 @@ def _run_op(idx: int, op: Operation, policy: PathPolicy, tools: Tools, journal: 
         return outcome("failed", f"Not run: I couldn't write the safety journal ({exc}).")
 
     try:                                              # 3. the change; the tool verifies itself
-        res = _dispatch(op, tools, backup_dir)
+        res = _dispatch(op, tools, backup_dir, cancel)
     except ToolError as exc:
         oc = outcome("failed", str(exc), partial=exc.partial)
     except Exception as exc:
@@ -209,7 +211,7 @@ def execute(plan: ExecutionPlan, policy: PathPolicy, approval: Approval | None =
                     why = "Cancelled." if halted else "Skipped because an earlier step failed."
                     oc = OperationOutcome(idx, op.task_id, op.action, op.describe(), "skipped", why)
                 else:
-                    oc = _run_op(idx, op, policy, tools, journal, backup_dir, warnings)
+                    oc = _run_op(idx, op, policy, tools, journal, backup_dir, warnings, cancel)
                     if oc.status == "failed":
                         failure = oc
                 task_outcomes.append(oc)

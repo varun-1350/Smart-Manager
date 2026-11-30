@@ -47,13 +47,19 @@ Thumbs.db
 
 
 data/journal/
+data/journal.old/
 data/backups/
+data/logs/
+*.log
 pytest.ini
 
 
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
 /build/
 /dist/
 
 data/*.db*
+data/security.json
+data/phrases.txt

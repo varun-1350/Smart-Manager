@@ -391,3 +391,10 @@ def test_bad_config_files_are_refused(tmp_path, content):
     f.write_text(content)
     with pytest.raises(SecurityError):
         load_config(f, home=tmp_path / "home", is_fixed_drive=fixed)
+
+def test_moving_a_folder_to_another_drive_is_caught_at_preview(env, monkeypatch):
+    monkeypatch.setattr("backend.security.preflight._different_drive", lambda a, b: True)
+    r = run(env, task("t1", "move_file", {"targets": [P(env.dl / "sub")], "destination": "Documents"}))
+    assert not r.ok and "another drive" in r.tasks[0].problems[0]
+    r = run(env, task("t1", "move_file", {"targets": [P(env.dl / "report.pdf")], "destination": "Documents"}))
+    assert r.ok                                                         # files are fine

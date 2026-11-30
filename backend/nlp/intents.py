@@ -36,7 +36,23 @@ TRIGGERS: dict[str, re.Pattern] = {
 TRIGGER_HINT = {"MOVE": "move", "DELETE": "delete", "RENAME": "rename",
                 "EDIT_TEXT_FILE": "add or replace", "CREATE_FOLDER": "create",
                 "CREATE_TEXT_FILE": "create"}
-
+# What the "Not what I meant" dropdown offers. COPY_TO_CLIPBOARD is left out: it means the
+# same as COPY_PATH_TO_CLIPBOARD, and two identical choices would confuse people.
+FEEDBACK_CHOICES = [
+    ("SEARCH", "Search for files"),
+    ("LIST", "List what is in a folder"),
+    ("OPEN", "Open a file or folder"),
+    ("CREATE_FOLDER", "Create a folder"),
+    ("CREATE_TEXT_FILE", "Create a text file"),
+    ("MOVE", "Move files"),
+    ("DELETE", "Delete (to the Recycle Bin)"),
+    ("COPY_PATH_TO_CLIPBOARD", "Copy a path to the clipboard"),
+    ("RENAME", "Rename"),
+    ("EDIT_TEXT_FILE", "Add or replace text in a file"),
+    ("FILE_INFO", "Answer a question about a file or folder (size, date, how many)"),
+    ("READ_TEXT_FILE", "Show what is inside a text file"),
+    ("UNSUPPORTED", "Something Smart Manager doesn't do"),
+]
 
 def has_trigger(intent: str, masked_text: str) -> bool:
     pattern = TRIGGERS.get(intent)

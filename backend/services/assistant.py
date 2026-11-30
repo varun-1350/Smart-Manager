@@ -9,25 +9,28 @@ from datetime import date
 from pathlib import Path
 from typing import Callable
 
+from backend import maintenance
 from backend.execution.approval import ApprovalError, grant
 from backend.execution.engine import Tools, execute
-from backend.execution.file_journal import FileJournal, acknowledge, find_interrupted, record_undo
-from backend.execution.prepare import Prepared, prepare
+from backend.execution.file_journal import (FileJournal, acknowledge, dismiss_undo_entry,
+                                            find_interrupted, record_undo)
+from backend.execution.prepare import MAX_CLASHES_SHOWN, Prepared, prepare
 from backend.execution.recovery import RecoveryReport, recovery_report
 from backend.execution.report import ExecutionReport
 from backend.execution.undo import UndoOutcome, describe_step, run_undo
+from backend.execution.undostack import UndoEntry, undo_stack
 from backend.nlp.pipeline import analyze
 from backend.nlp.result import NLPStatus
 from backend.planner.builder import build_plan
 from backend.planner.errors import PlanningError
-from backend.resolution.models import FolderChoice
+from backend.resolution.models import FolderChoice, NameClash
 from backend.schemas.plan import ExecutionPlan
 from backend.security.errors import SecurityError
 from backend.security.pathutil import check_absolute_text
 from backend.security.paths import PathPolicy
 from backend.services.context import SessionContext
 
-MAX_INPUT_CHARS = 1000
+MAX_INPUT_CHARS = 4000
 MAX_PENDING = 10
 ACTION_LABELS = {
     "search_files": "Search", "list_files": "List", "open_file": "Open",
@@ -36,13 +39,14 @@ ACTION_LABELS = {
     "move_to_recycle_bin": "Move to Recycle Bin", "copy_path_to_clipboard": "Copy path",
     "file_info": "Info", "read_text_file": "Read", "refine_results": "Work out",
 }
-_UNFINISHED = ("needs_approval", "executed", "choose_folder")   # logged later, when they end
+_UNFINISHED = ("needs_approval", "executed", "choose_folder", "name_clash")   # logged later
+CLASH_MODES = ("replace", "keep_both", "skip")
 
 
 @dataclass
 class Turn:
     """What the UI shows after one step. kind: clarify | unsupported | error | blocked |
-    choose_folder | needs_approval | executed | rejected."""
+    choose_folder | name_clash | needs_approval | executed | rejected."""
     turn_id: str
     kind: str
     message: str
@@ -50,6 +54,7 @@ class Turn:
     report: ExecutionReport | None = None
     prepared: Prepared | None = None       # for needs_approval: the structured preview
     choice: FolderChoice | None = None     # for choose_folder: the candidates to pick from
+    clash: NameClash | None = None         # for name_clash: what already exists
 
 
 @dataclass
@@ -70,6 +75,15 @@ class _PendingChoice:
     created: float
 
 
+@dataclass
+class _PendingClash:
+    plan: ExecutionPlan
+    text: str
+    policy: PathPolicy
+    pairs: list
+    created: float
+
+
 class Assistant:
     def __init__(self, classifier, policy: PathPolicy, journal_dir, backup_dir, *,
                  tools: Tools | None = None, history=None, resolver=None,
@@ -85,9 +99,10 @@ class Assistant:
         self._clock, self._today = clock, today
         self._pending: dict[str, _Pending] = {}
         self._choosing: dict[str, _PendingChoice] = {}
+        self._clashing: dict[str, _PendingClash] = {}
+        self._dropped: set[str] = set()          # questions pushed out by newer ones
         self._lock = threading.Lock()          # one execution at a time
         self._cancel = threading.Event()
-        self._last: tuple[ExecutionReport, object] | None = None
         self._progress: dict = {"running": False, "tasks": []}
         self._plock = threading.Lock()
         self.context = SessionContext()
@@ -98,13 +113,25 @@ class Assistant:
     def _turn(kind: str, message: str, **kw) -> Turn:
         return Turn(uuid.uuid4().hex, kind, message, **kw)
 
+    def _gone(self, turn_id: str) -> Turn:
+        """Why a waiting question can no longer be answered."""
+        if turn_id in self._dropped:
+            return self._turn("error", "That question was replaced because too many were waiting "
+                                       f"({MAX_PENDING} at a time). Nothing was done. Please ask again.")
+        return self._turn("error", "That question is no longer waiting for an answer. "
+                                   "It may have expired.")
+
     def _purge(self) -> None:
         now = self._clock()
-        for store in (self._pending, self._choosing):
+        for store in (self._pending, self._choosing, self._clashing):
             for tid in [t for t, p in store.items() if now - p.created > self.pending_ttl]:
                 del store[tid]
             while len(store) > MAX_PENDING:
-                del store[min(store, key=lambda t: store[t].created)]
+                dropped = min(store, key=lambda t: store[t].created)
+                del store[dropped]
+                self._dropped.add(dropped)               # remember WHY it's gone
+                if len(self._dropped) > 200:
+                    self._dropped.clear()
 
     # -------------------------------------------------------------- steps
     def handle(self, text) -> Turn:
@@ -135,17 +162,22 @@ class Assistant:
         return self._continue(text, plan, self.policy)
 
     def _continue(self, text: str, plan: ExecutionPlan, policy: PathPolicy) -> Turn:
-        """Prepare a plan and decide what happens next: ask which folder, ask for approval,
-        run it, or refuse. Used for a new request and again after each folder choice."""
+        """Prepare a plan and decide what happens next: ask which folder, ask about name clashes,
+        ask for approval, run it, or refuse. Used for a new request and again after each answer."""
         try:
             prepared = prepare(plan, policy)
         except PlanningError as exc:
             return self._turn("error", str(exc))
         if prepared.choices:
             return self._ask(text, plan, prepared, policy)
+        if prepared.clash is not None:
+            return self._ask_clash(text, plan, prepared, policy)
         if not prepared.ok:
             return self._turn("blocked", "I can't do that:\n"
                               + "\n".join(f"- {p}" for p in prepared.problems))
+        if not prepared.operations and policy.clash_decisions and all(
+                mode == "skip" for mode in policy.clash_decisions.values()):
+            return self._turn("rejected", "Everything was skipped, so nothing was changed.")
         if not prepared.needs_approval:
             return self._run(plan, None, text, prepared, policy)
         turn = self._turn("needs_approval", prepared.summary(), digest=prepared.digest,
@@ -164,14 +196,65 @@ class Assistant:
         self._purge()
         return turn
 
+    def _ask_clash(self, text: str, plan: ExecutionPlan, prepared: Prepared,
+                   policy: PathPolicy) -> Turn:
+        decided = {(s, e) for (s, e) in policy.clash_decisions}
+        if all(pair in decided for pair in prepared.clash_pairs):   # answered already: never loop
+            return self._turn("blocked", "I can't do that:\n"
+                              + "\n".join(f"- {p}" for p in prepared.problems))
+        turn = self._turn("name_clash", prepared.clash.message, clash=prepared.clash)
+        self._clashing[turn.turn_id] = _PendingClash(plan, text, policy,
+                                                     list(prepared.clash_pairs), self._clock())
+        self._purge()
+        return turn
+
+    def resolve_clash(self, turn_id: str, mode, per_item=None) -> Turn:
+        """The user chose what to do about name clashes. `mode` applies to all the clashes that
+        were shown; `per_item` (a list of modes, one per clash, same order) overrides it for
+        individual files. Each choice is checked against what was actually offered."""
+        self._purge()
+        pending = self._clashing.get(turn_id)
+        if pending is None:
+            return self._gone(turn_id)
+        if mode == "cancel":
+            del self._clashing[turn_id]
+            turn = self._turn("rejected", "Cancelled. Nothing was changed.")
+            self._log(pending.text, turn, plan_id=pending.plan.plan_id)
+            return turn
+        if mode not in CLASH_MODES:
+            return self._turn("error", "That isn't one of the choices I offered. "
+                                       "Nothing was done.")
+        if mode == "replace" and len(pending.pairs) > MAX_CLASHES_SHOWN:
+            return self._turn("error", f"There are {len(pending.pairs)} clashes and I can only show "
+                                       f"{MAX_CLASHES_SHOWN}. I won't replace files you can't see. "
+                                       "Choose 'Keep both', or move fewer files.")
+        chosen = [mode] * len(pending.pairs)
+        if per_item is not None:
+            if (not isinstance(per_item, list) or len(per_item) > len(pending.pairs)
+                    or any(m not in CLASH_MODES for m in per_item)):
+                return self._turn("error", "Those choices don't match the files I asked about. "
+                                           "Nothing was done.")
+            chosen[: len(per_item)] = per_item                  # files beyond the shown ones use `mode`
+        if "replace" in chosen[: ] and len(pending.pairs) > MAX_CLASHES_SHOWN:
+            hidden = chosen[MAX_CLASHES_SHOWN:]
+            if "replace" in hidden:
+                return self._turn("error", "I won't replace files you can't see. Choose 'Keep both' "
+                                           "or 'Skip' for the rest.")
+        del self._clashing[turn_id]
+        decisions = dict(zip(pending.pairs, chosen))
+        policy = pending.policy.with_clash_decisions(decisions)
+        turn = self._continue(pending.text, pending.plan, policy)
+        if turn.kind not in _UNFINISHED:
+            self._log(pending.text, turn, plan_id=pending.plan.plan_id)
+        return turn
+
     def choose(self, turn_id: str, index) -> Turn:
         """The user picked one of the folders offered by a choose_folder turn. The index
         refers to the server's own list, so a client can't supply a path."""
         self._purge()
         pending = self._choosing.get(turn_id)
         if pending is None:
-            return self._turn("error", "That question is no longer waiting for an answer. "
-                                       "It may have expired.")
+            return self._gone(turn_id)
         candidates = pending.choice.candidates
         if type(index) is not int or not 0 <= index < len(candidates):
             return self._turn("error", "That isn't one of the folders I offered. "
@@ -199,8 +282,7 @@ class Assistant:
         self._purge()
         pending = self._pending.get(turn_id)
         if pending is None:
-            return self._turn("error", "That request is no longer waiting for approval. "
-                                       "It may have expired.")
+            return self._gone(turn_id)
         if not hmac.compare_digest(str(digest or "").encode(), pending.prepared.digest.encode()):
             return self._turn("error", "That approval doesn't match what was shown. "
                                        "Nothing was done.")
@@ -214,6 +296,11 @@ class Assistant:
             self._log(pending.text, self._turn("rejected", "You rejected this request. "
                                                            "Nothing was changed."),
                       plan_id=pending.plan.plan_id)
+            return
+        clashing = self._clashing.pop(turn_id, None)
+        if clashing is not None:
+            self._log(clashing.text, self._turn("rejected", "Cancelled. Nothing was changed."),
+                      plan_id=clashing.plan.plan_id)
             return
         waiting = self._choosing.pop(turn_id, None)
         if waiting is not None:
@@ -237,6 +324,7 @@ class Assistant:
         if problem and report is not None:
             report.warnings.append(problem)
 
+    # ----------------------------------------------------------- progress
     def progress(self) -> dict:
         """What the running request is doing right now. Safe to call at any time."""
         with self._plock:
@@ -288,14 +376,33 @@ class Assistant:
                 self._log(text, turn, plan_id=plan.plan_id)
                 return turn
             self.context.note_report(report)     # remember only what really happened
-            if report.undo_steps():              # a read-only request must not erase the last undo
-                self._last = (report, journal.path)
             turn = self._turn("executed", report.summary(), report=report)
             self._log(text, turn, plan_id=plan.plan_id,
                       journal=journal.path.name if journal.path else None)
             return turn
         finally:
             self._progress_end()
+            self._lock.release()
+
+    # --------------------------------------------------------- housekeeping
+    def _cleanup_keep(self) -> dict:
+        """What cleanup must never delete: the journals and backups of every change that can
+        still be undone."""
+        entries = self._undo_entries()
+        return {"keep_journals": {e.path.name for e in entries},
+                "extra_undo_steps": [s for e in entries for s in e.steps]}
+
+    def storage_info(self, days: int) -> dict:
+        db_path = getattr(getattr(self.history, "db", None), "path", None)
+        return maintenance.preview(self.journal_dir, self.backup_dir, db_path, days,
+                                   **self._cleanup_keep())
+
+    def run_cleanup(self, days: int) -> dict:
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("Another request is still running.")
+        try:
+            return maintenance.run(self.journal_dir, self.backup_dir, days, **self._cleanup_keep())
+        finally:
             self._lock.release()
 
     # ---------------------------------------------------- workspace and memory
@@ -332,26 +439,46 @@ class Assistant:
         return self.resolver.memory.clear() if self.resolver is not None else 0
 
     # --------------------------------------------------------------- undo
-    def undo_preview(self) -> list[str]:
-        if self._last is None:
+    def _undo_entries(self) -> list[UndoEntry]:
+        """Changes that can still be undone, newest first, rebuilt from the safety journals.
+        That is why undo still works after the app was closed and opened again."""
+        try:
+            return undo_stack(self.journal_dir, self.backup_dir)
+        except Exception:
             return []
-        return [describe_step(s) for s in self._last[0].undo_steps()]
+
+    def undo_entries(self) -> list[dict]:
+        return [{"run_id": e.run_id, "started_at": e.started_at, "title": e.title,
+                 "steps": len(e.steps), "partial": e.partial} for e in self._undo_entries()]
+
+    def undo_preview(self) -> list[str]:
+        entries = self._undo_entries()
+        return [describe_step(s) for s in entries[0].steps] if entries else []
 
     def undo_last(self, *, confirmed: bool = False) -> list[UndoOutcome]:
-        """Reverse the last execution. The UI must show undo_preview() and ask first."""
+        """Reverse the newest change that can still be undone. The UI must show
+        undo_preview() and ask first. Steps that fail stay on the list for a retry."""
         if not confirmed:
             raise PermissionError("Undo needs explicit confirmation.")
-        if self._last is None:
+        entries = self._undo_entries()
+        if not entries:
             return []
-        report, journal_path = self._last
-        outcomes = self.run_undo_steps(report.undo_steps(), confirmed=True)
-        self._last = None
-        if journal_path:
-            try:
-                record_undo(journal_path, outcomes)
-            except OSError:
-                pass
+        top = entries[0]
+        outcomes = self.run_undo_steps(top.steps, confirmed=True)
+        try:
+            record_undo(top.path, outcomes)
+        except OSError:
+            pass
         return outcomes
+
+    def dismiss_undo(self, run_id) -> None:
+        """Stop offering to undo one change (for example one that can never be undone). The
+        id is matched against the server's own list, never used as a path."""
+        name = Path(str(run_id)).name
+        entry = next((e for e in self._undo_entries() if e.run_id == name), None)
+        if entry is None:
+            raise LookupError("That change wasn't found.")
+        dismiss_undo_entry(entry.path)
 
     def run_undo_steps(self, steps: list[dict], *, confirmed: bool = False) -> list[UndoOutcome]:
         if not confirmed:

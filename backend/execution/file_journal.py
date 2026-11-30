@@ -14,7 +14,7 @@ from .report import OperationOutcome
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")   # keeps same-second runs in order
 
 
 def append_event(path, record: dict) -> None:
@@ -103,6 +103,7 @@ class JournalRun:
     finish_status: str | None = None
     undo_events: list[dict] = field(default_factory=list)
     damaged: bool = False                # a line in the middle couldn't be read
+    dismissed: bool = False              # the user chose to stop offering to undo this run
 
     @property
     def interrupted(self) -> bool:
@@ -143,6 +144,8 @@ def read_journal(path) -> JournalRun:
             run.finish_status = rec.get("status")
         elif event == "undo":
             run.undo_events.append(rec)
+        elif event == "undo_dismissed":
+            run.dismissed = True
     return run
 
 
@@ -173,3 +176,7 @@ def acknowledge(path, note: str = "reviewed") -> None:
 def record_undo(path, outcomes) -> None:
     append_event(path, {"event": "undo", "results": [
         {"step": o.step, "status": o.status, "message": o.message} for o in outcomes]})
+
+def dismiss_undo_entry(path) -> None:
+    """Stop offering to undo this run. The files are left alone."""
+    append_event(path, {"event": "undo_dismissed"})

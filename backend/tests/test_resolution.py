@@ -40,8 +40,8 @@ def test_a_version_1_database_is_upgraded(tmp_path):
     db = Database(path)
     with db.connection() as c:
         tables = {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert {"history", "settings", "folder_memory", "app_state"} <= tables
-        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+        assert {"history", "settings", "folder_memory", "app_state", "feedback"} <= tables
+        assert c.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
 
 
 def test_folder_memory(tmp_path, monkeypatch):

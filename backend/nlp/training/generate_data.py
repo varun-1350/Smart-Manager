@@ -279,6 +279,16 @@ _SUPERSEDED = {"read {file}", "what does {file} say", "what is in {file}"}
 TRAIN_TEMPLATES["UNSUPPORTED"] = [t for t in TRAIN_TEMPLATES["UNSUPPORTED"]
                                   if t not in _SUPERSEDED]
 
+from .templates_v4 import (V4_EVAL_POOLS, V4_EVAL_TEMPLATES,        # noqa: E402
+                           V4_TRAIN_POOLS, V4_TRAIN_TEMPLATES)
+
+POOLS["train"].update(V4_TRAIN_POOLS)
+POOLS["eval"].update(V4_EVAL_POOLS)
+for _label, _extra in V4_TRAIN_TEMPLATES.items():
+    TRAIN_TEMPLATES[_label] = [*TRAIN_TEMPLATES.get(_label, []), *_extra]
+for _label, _extra in V4_EVAL_TEMPLATES.items():
+    EVAL_TEMPLATES[_label] = [*EVAL_TEMPLATES.get(_label, []), *_extra]
+
 _SLOT = re.compile(r"\{(\w+)\}")
 
 

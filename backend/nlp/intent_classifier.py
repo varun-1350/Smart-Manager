@@ -43,7 +43,17 @@ class IntentClassifier:
             raise ModelNotTrainedError(
                 f"No model at {path}. Run: python -m backend.nlp.training.train"
             )
-        return cls(joblib.load(path))
+        import warnings
+
+        from sklearn.exceptions import InconsistentVersionWarning
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", InconsistentVersionWarning)    # fail instead of risking wrong answers
+            try:
+                return cls(joblib.load(path))
+            except InconsistentVersionWarning as exc:
+                raise ModelNotTrainedError(
+                    "The trained model was made with a different scikit-learn version. "
+                    "Retrain it with:  python -m backend.nlp.training.train") from exc
 
     def predict(self, text: str) -> Confidence:
         probs = self._model.predict_proba([mask_entities(text)])[0]

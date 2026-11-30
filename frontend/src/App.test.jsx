@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import App from "./App.jsx";
 
 const TOKEN = "t".repeat(32);
@@ -25,14 +25,19 @@ function installFetch(routes) {
 
 const quiet = {
   "GET /api/interrupted": () => fake(200, { reports: [], errors: [] }),
-  "GET /api/undo": () => fake(200, { steps: [] }),
+  "GET /api/undo": () => fake(200, { steps: [], entries: [] }),
 };
 
 async function typeAndSend(text) {
-  const input = await screen.findByPlaceholderText(/type a request/i);
+  const input = await screen.findByPlaceholderText(/message smart manager/i);
+  await waitFor(() => expect(input.disabled).toBe(false));
   fireEvent.change(input, { target: { value: text } });
-  fireEvent.click(screen.getByRole("button", { name: /send/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
 }
+
+const turn = (kind, extra = {}) => ({
+  turn_id: "t", kind, message: "", digest: "", report: null, preview: null, choice: null, clash: null, ...extra,
+});
 
 beforeEach(() => {
   window.pywebview = { api: { get_token: () => Promise.resolve(TOKEN) } };
@@ -44,31 +49,42 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const MOVE_OP = {
+  task_id: "t1", action: "move_file",
+  description: "Move D:\\Work\\Inbox\\a.pdf -> D:\\Work\\Archive\\a.pdf",
+  source: "D:\\Work\\Inbox\\a.pdf", destination: "D:\\Work\\Archive\\a.pdf", risk: "high", warnings: [],
+};
+
 describe("App", () => {
+  it("shows the welcome screen and the minimal header", async () => {
+    installFetch(quiet);
+    render(<App />);
+    await screen.findByText("How can I help with your files?");
+    expect(screen.getByText("Local • Offline")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy chat" }).disabled).toBe(true);
+  });
+
   it("approves exactly what the server showed, with the session token", async () => {
     const calls = installFetch({
       ...quiet,
       "POST /api/message": () =>
-        fake(200, {
-          turn_id: "turn-1",
-          kind: "needs_approval",
-          message: "Planned changes (1):\n  [HIGH] Move a.pdf -> Archive",
-          digest: DIGEST,
-          report: null,
-        }),
+        fake(200, turn("needs_approval", {
+          turn_id: "turn-1", message: "RAW PREVIEW", digest: DIGEST,
+          preview: { reads: [], notes: [], needs_approval: true, operations: [MOVE_OP] },
+        })),
       "POST /api/approve": () =>
-        fake(200, {
-          turn_id: "turn-2",
-          kind: "executed",
-          message: "Result: completed\n  [done] Move a.pdf -> Archive",
-          digest: "",
-          report: { succeeded: true, status: "completed", partial: false, warnings: [] },
-        }),
+        fake(200, turn("executed", {
+          turn_id: "turn-2", message: "Result: completed",
+          report: { succeeded: true, status: "completed", partial: false, warnings: [], results: [],
+            outcomes: [{ index: 0, task_id: "t1", action: "move_file", description: "Move", status: "done", message: "ok",
+              output: { source: "D:\\Work\\Inbox\\a.pdf", destination: "D:\\Work\\Archive\\a.pdf" } }] },
+        })),
     });
     render(<App />);
     await typeAndSend("move a.pdf to Archive");
-    fireEvent.click(await screen.findByRole("button", { name: /approve/i }));
-    await screen.findByText(/Result: completed/);
+    await screen.findByText("Review 1 change");
+    fireEvent.click(screen.getByRole("button", { name: /approve/i }));
+    await screen.findByText("Moved a.pdf to Archive");
 
     const sent = calls.find((c) => c.url === "/api/approve");
     expect(sent.body).toEqual({ turn_id: "turn-1", digest: DIGEST });
@@ -77,11 +93,7 @@ describe("App", () => {
 
   it("shows file names as text and never as HTML", async () => {
     const evil = '<img src=x onerror="alert(1)">.pdf';
-    installFetch({
-      ...quiet,
-      "POST /api/message": () =>
-        fake(200, { turn_id: "t", kind: "clarify", message: evil, digest: "", report: null }),
-    });
+    installFetch({ ...quiet, "POST /api/message": () => fake(200, turn("clarify", { message: evil })) });
     render(<App />);
     await typeAndSend("anything");
     await screen.findByText(evil);
@@ -92,13 +104,10 @@ describe("App", () => {
     const calls = installFetch({
       ...quiet,
       "POST /api/message": () =>
-        fake(200, {
-          turn_id: "turn-1",
-          kind: "needs_approval",
-          message: "Planned changes",
-          digest: DIGEST,
-          report: null,
-        }),
+        fake(200, turn("needs_approval", {
+          turn_id: "turn-1", message: "Planned changes", digest: DIGEST,
+          preview: { reads: [], notes: [], needs_approval: true, operations: [MOVE_OP] },
+        })),
       "POST /api/reject": () => fake(200, { ok: true }),
     });
     render(<App />);
@@ -106,5 +115,34 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: /reject/i }));
     await screen.findByText(/Rejected/);
     expect(calls.some((c) => c.url === "/api/approve")).toBe(false);
+  });
+
+  it("clears the screen with New chat", async () => {
+    installFetch({ ...quiet, "POST /api/message": () => fake(200, turn("clarify", { message: "Please rephrase." })) });
+    render(<App />);
+    await typeAndSend("hmm");
+    await screen.findByText("Please rephrase.");
+    const button = screen.getByRole("button", { name: "New chat" });
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByText("Please rephrase.")).toBeNull());
+    await screen.findByText("How can I help with your files?");
+  });
+
+  it("offers the undo button when there is something to undo", async () => {
+    installFetch({
+      ...quiet,
+      "GET /api/undo": () => fake(200, { steps: ["Move a.pdf back"], entries: [{ run_id: "1.jsonl", title: "t", steps: 1, partial: false }] }),
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: "Undo last change" });
+  });
+
+  it("opens History from the sidebar", async () => {
+    installFetch({ ...quiet, "GET /api/history?limit=50": () => fake(200, { items: [], next_before: null }) });
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "History" });
+    fireEvent.click(button);
+    await screen.findByText("Nothing here yet.");
   });
 });

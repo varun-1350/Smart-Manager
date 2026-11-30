@@ -57,7 +57,7 @@ def _from_answer(task: Task, scope: str, ans: Answer, result: ScanResult, scans:
 def _listing(task, policy, planned, scans, meta) -> ReadSummary:
     p, tid = task.parameters, task.task_id
     scope = policy.resolve_folder(p["scope"], planned)
-    recursive = task.action == "search_files"
+    recursive = task.action == "search_files" and p.get("recursive", True)
     result = scan(scope, recursive=recursive, filenames=p.get("filenames", []),
                   names=p.get("names", []), file_types=p["file_types"],
                   date_filter=p["date_filter"], kind=p.get("kind"),
@@ -65,7 +65,9 @@ def _listing(task, policy, planned, scans, meta) -> ReadSummary:
     meta[tid] = (str(scope), recursive)
     if not any(p.get(k) for k in ("sort", "limit", "details", "answer")):
         scans[tid] = result                      # a plain listing, shown as before
-        return ReadSummary(tid, task.action, str(scope), len(result.items), result.truncated,
+        shown = str(scope) + (" (top level only)"
+                              if task.action == "search_files" and not recursive else "")
+        return ReadSummary(tid, task.action, shown, len(result.items), result.truncated,
                            [i.path for i in result.items[:SAMPLE]])
     ans = build_answer(result.items, result.truncated, scope=str(scope), recursive=recursive,
                        kind=p.get("kind"), sort=p.get("sort"), limit=p.get("limit"),

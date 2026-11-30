@@ -23,7 +23,7 @@ _PARTIAL_DELETE = re.compile(
 _SPLIT = re.compile(
     r"\s*(?:[;,]|\band\b|\bthen\b|\bafter\s+that\b)"
     r"(?:\s*(?:[;,]|\band\b|\bthen\b))*"
-    rf"\s+(?={_VERBS}\b)",
+    rf"\s+(?={_VERBS}\b(?!\.[A-Za-z0-9]))",      # "and Copy.txt" is a file name, not an action
     re.IGNORECASE,
 )
 # "rename a.txt to b.txt in"  ->  a trailing preposition is a typo, not a request
@@ -54,7 +54,10 @@ def split_clauses(text: str) -> list[str]:
 def _missing(intent: str, e: Entities, has_previous: bool, has_subject: bool = False) -> list[str]:
     target = e.has_target(has_previous, has_subject)
     missing = []
-    if intent in _NEEDS_TARGET and not target:
+    # "all PDFs in Downloads", "files older than 30 days", "the newest file in Downloads"
+    # describe WHICH files in words; the planner turns them into a search.
+    selector = bool(e.file_types or e.dates or e.item_kind or (e.sort_by and e.locations))
+    if intent in _NEEDS_TARGET and not (target or selector):
         missing.append("which file or folder")
     if intent == "READ_TEXT_FILE" and not target:
         missing.append("which text file")

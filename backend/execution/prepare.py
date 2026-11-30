@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from backend.planner.validator import validate_plan
-from backend.resolution.models import AmbiguousFolder, FolderChoice
+from backend.resolution.models import (AmbiguousFolder, ClashCandidate, FolderChoice,
+                                       NameClash)
 from backend.schemas.plan import ExecutionPlan
 from backend.schemas.task import Task
 from backend.security.errors import SecurityError
 from backend.security.pathutil import norm
 from backend.security.paths import PathPolicy
 from backend.security.preflight import preflight
+from backend.tools.filesystem.naming import free_name
+from backend.tools.filesystem.textedit import count_replacements
 from backend.tools.filesystem.scan import ScanResult
 
 from .answers import AnswerError
@@ -26,6 +30,7 @@ STATE_CHANGING = frozenset({"create_folder", "create_text_file", "move_file",
                             "rename_file", "edit_text_file", "move_to_recycle_bin"})
 MAX_OPERATIONS = 200
 SAMPLE = 20
+MAX_CLASHES_SHOWN = 8                                                       # NEW
 
 
 def _clip(text: str, n: int = 60) -> str:
@@ -54,6 +59,9 @@ class Operation:
         if a == "copy_path_to_clipboard":
             return f"Copy the path of {s} to the clipboard"
         if a == "move_to_recycle_bin":
+            if self.detail.get("replaced_by"):                              # NEW
+                return (f"Replace {s}: move the existing file to the Recycle Bin "
+                        f"(restore it by hand if you change your mind)")
             return f"Move {s} to the Recycle Bin"
         if a == "move_file":
             return f"Move {s} -> {d}"
@@ -63,8 +71,10 @@ class Operation:
             if self.detail.get("operation") == "append":
                 text = self.detail["text"]
                 return f"Append {len(text)} characters to {s}: '{_clip(text)}'"
+            n = self.detail.get("occurrences")
+            where = f" ({n} place{'' if n == 1 else 's'})" if n else ""
             return (f"In {s}, replace '{_clip(self.detail['old_text'])}' "
-                    f"with '{_clip(self.detail['new_text'])}'")
+                    f"with '{_clip(self.detail['new_text'])}'{where}")
         if a == "create_folder":
             return f"Create folder {d}"
         if a == "create_text_file":
@@ -82,6 +92,8 @@ class Prepared:
     digest: str                     # "" when there are problems: nothing can be approved
     notes: list[str] = field(default_factory=list)              # how folder names were resolved
     choices: list[FolderChoice] = field(default_factory=list)   # questions only the user can answer
+    clash: NameClash | None = None                              # NEW: name clashes awaiting a decision
+    clash_pairs: list[tuple[str, str]] = field(default_factory=list)  # NEW
 
     @property
     def ok(self) -> bool:
@@ -131,7 +143,16 @@ def _items(task: Task) -> list:
     return [p["target"]] if "target" in p else []
 
 
-def _operations(order, by_id, checks, created) -> list[Operation]:
+def _fingerprint(path) -> dict:
+    """Size and modified time, so an approval to replace a file only covers THAT version of it."""
+    try:
+        st = os.stat(path)
+        return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    except OSError:
+        return {}
+
+
+def _operations(order, by_id, checks, created, decisions) -> list[Operation]:   # NEW arg
     ops: list[Operation] = []
     for tid in order:
         task, c = by_id[tid], checks[tid]
@@ -140,8 +161,9 @@ def _operations(order, by_id, checks, created) -> list[Operation]:
         p, risk = task.parameters, task.risk_level.value
         warns = tuple(w for w in c.warnings if w not in c.conflicts)
 
-        def add(source, destination=None, detail=None):
-            ops.append(Operation(tid, task.action, source, destination, detail or {}, risk, warns))
+        def add(source, destination=None, detail=None, risk_level=None, action=None):
+            ops.append(Operation(tid, action or task.action, source, destination, detail or {},
+                                 risk_level or risk, warns))
 
         if task.action in CREATORS:
             add(None, c.paths[0])
@@ -152,12 +174,27 @@ def _operations(order, by_id, checks, created) -> list[Operation]:
                 sources.append(str(created[item["from_task"]]))   # exists only after its task runs
         for src in sources:
             if task.action == "move_file":
-                add(src, str(Path(c.destination) / Path(src).name))
+                target = Path(c.destination) / Path(src).name
+                mode = decisions.get((src, str(target)))                              # NEW
+                if mode == "skip":
+                    continue                   
+                elif mode == "replace":
+                    add(str(target), None, {"replaced_by": src, "existing": _fingerprint(target)},
+                        "destructive",
+                        "move_to_recycle_bin")                    # the old file goes to the bin first
+                elif mode == "keep_both":
+                    target = Path(c.destination) / free_name(c.destination, Path(src).name)
+                add(src, str(target))
             elif task.action == "rename_file":
                 add(src, str(Path(src).parent / p["new_name"]))
             elif task.action == "edit_text_file":
-                add(src, None, {k: p[k] for k in ("operation", "text", "old_text", "new_text")
-                                if k in p})
+                detail = {k: p[k] for k in ("operation", "text", "old_text", "new_text") if k in p}
+                detail["fingerprint"] = _fingerprint(src)     # an approval covers THIS version
+                if detail.get("operation") == "replace":
+                    n = count_replacements(src, detail["old_text"])
+                    if n is not None:
+                        detail["occurrences"] = n
+                add(src, None, detail)
             else:
                 add(src)
     return ops
@@ -184,10 +221,30 @@ def _collisions(ops: list[Operation]) -> list[str]:
     return out
 
 
+def _describe_clashes(pairs: list[tuple[str, str]]) -> NameClash:                  # NEW
+    shown = []
+    for src, existing in pairs[:MAX_CLASHES_SHOWN]:
+        def info(p):
+            try:
+                st = os.stat(p)
+                return st.st_size, st.st_mtime
+            except OSError:
+                return None, 0.0
+        e_size, e_mod = info(existing)
+        s_size, s_mod = info(src)
+        shown.append(ClashCandidate(
+            src, existing, os.path.isdir(existing), e_size, e_mod, s_size, s_mod,
+            free_name(Path(existing).parent, Path(existing).name)))
+    n = len(pairs)
+    word = "name is" if n == 1 else "names are"
+    return NameClash(n, tuple(shown), len(shown),
+                     f"{n} {word} already used in the destination. Choose what to do.")
+
+
 def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
     """Phase 1. Runs only read-only tasks (search, list, count, read...). Resolves references
     to real files, applies the security rules to every one, and returns the exact operations
-    plus a digest. Changes nothing on disk. Raises PlanningError if the plan is malformed."""
+    plus a digest. Changes nothing on disk. Raises PlanningError if the plan itself is malformed."""
     order = validate_plan(plan)
     policy = policy.scoped()               # notes and a lookup cache for THIS preparation only
     by_id = {t.task_id: t for t in plan.tasks}
@@ -247,14 +304,21 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
     # Second pass: the full security rules, now with real files instead of references.
     report = preflight(plan, policy, concrete=concrete)
     checks = {c.task_id: c for c in report.tasks}
+    clash_pairs: list[tuple[str, str]] = []                                         # NEW
+    clash_msgs: set[str] = set()                                                    # NEW
     for c in report.tasks:
-        problems += [f"{c.task_id} ({c.action}): {m}" for m in (*c.problems, *c.conflicts)]
+        problems += [f"{c.task_id} ({c.action}): {m}" for m in c.problems]
+        problems += [f"{c.task_id} ({c.action}): {m}" for m in c.conflicts]
+        clash_pairs += c.clash_items
+        clash_msgs |= {f"{c.task_id} ({c.action}): {m}" for m in c.conflicts}
         choices += c.choices
     problems = list(dict.fromkeys(problems))
 
+    # A clash is a question for the user, not a dead end, but only when nothing ELSE is wrong.
+    only_clashes = bool(clash_pairs) and all(p in clash_msgs for p in problems) and not choices
     operations: list[Operation] = []
     if not problems:
-        operations = _operations(order, by_id, checks, created)
+        operations = _operations(order, by_id, checks, created, policy.clash_decisions)
         problems += _collisions(operations)
         if len(operations) > MAX_OPERATIONS:
             problems.append(f"Too many operations ({len(operations)}). The limit is "
@@ -263,6 +327,8 @@ def prepare(plan: ExecutionPlan, policy: PathPolicy) -> Prepared:
         operations = []
     digest = "" if problems else compute_digest(plan, operations)
     unique = list({c.key: c for c in choices}.values())      # one question per name
+    clash = _describe_clashes(clash_pairs) if only_clashes else None
     return Prepared(plan.plan_id, operations, reads, problems,
                     any(t.approval_required for t in plan.tasks), digest,
-                    notes=list(dict.fromkeys(policy.trace or [])), choices=unique)
+                    notes=list(dict.fromkeys(policy.trace or [])), choices=unique,
+                    clash=clash, clash_pairs=clash_pairs if only_clashes else [])

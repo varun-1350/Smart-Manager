@@ -2,19 +2,20 @@ from __future__ import annotations
 
 import re
 import uuid
+from dataclasses import replace
 from datetime import date
 from pathlib import PureWindowsPath
 
 from backend.nlp.result import Entities, NLPResult, NLPStatus
 from backend.schemas.plan import ExecutionPlan
-from backend.schemas.task import Task
+from backend.schemas.task import RiskLevel, Task
 
 from .actions import ACTIONS, APPROVAL_RISKS, SUPPORTED_ACTIONS
 from .dates import build_date_filter
 from .errors import PlanningError
-from .references import (CONTEXT_ACTIONS, RESULT_PRODUCERS, SINGLE_TARGET_ACTIONS,
-                         _last_producer, context_target, ref_dependencies, resolve_reference,
-                         risk_for_reference)
+from .references import (CONTEXT_ACTIONS, REFERENCE_ACTIONS, RESULT_PRODUCERS,
+                         SINGLE_TARGET_ACTIONS, _last_producer, context_target,
+                         ref_dependencies, resolve_reference, risk_for_reference)
 from .validator import validate_plan
 
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -191,6 +192,63 @@ def _info_params(action: str, e: Entities, ref: dict | None, forced: list[dict] 
     return params
 
 
+# --------------------------------------------- choosing files by description, in words
+def _selects_by_description(e: Entities) -> bool:
+    """Does the request say WHICH files, in words: a type, a date, 'files', 'the newest ... in X'?"""
+    return bool(e.file_types or e.dates or e.item_kind or (e.sort_by and e.locations))
+
+
+def _wants_implicit_search(action: str, e: Entities, tasks: list[Task]) -> bool:
+    """True when the request describes files that no earlier step of THIS request has found.
+    Then a search comes first. If an earlier search exists and no new folder or date is given,
+    the old behaviour applies: the action uses that search's results."""
+    if action not in REFERENCE_ACTIONS or e.references or not _selects_by_description(e):
+        return False
+    return _last_producer(tasks, RESULT_PRODUCERS) is None or bool(e.locations or e.dates)
+
+
+def _implicit_search(action: str, e: Entities, tasks: list[Task], today: date):
+    """'move all PDFs in Downloads to Archive' / 'open the newest PDF in Downloads'.
+    Returns (search task, reference to its results, entities for the action itself)."""
+    scope = _scope(e)
+    if scope is None:
+        raise PlanningError("Which folder should I look in? Name it, for example "
+                            "'move all PDFs in Downloads to Archive'.")
+    if e.sort_by:
+        if e.limit is None:
+            raise PlanningError("I can't tell how many files you mean. Say 'the largest PDF' "
+                                "for one file, or name the files.")
+        if e.limit > 1:
+            raise PlanningError("Choosing several files by size or date isn't supported yet. "
+                                "Ask for one ('the largest PDF') or name the files.")
+        select = e.sort_by
+    else:
+        if action in SINGLE_TARGET_ACTIONS:
+            raise PlanningError("That works on one file at a time. Say which one, for example "
+                                "'the newest PDF', or name it.")
+        if action == "move_to_recycle_bin" and not (e.file_types or e.dates):
+            raise PlanningError("That would delete everything in the folder. Narrow it by file "
+                                "type or date, for example 'delete all PDFs in Downloads'.")
+        select = "all"
+    kind = e.item_kind or ("file" if e.sort_by and not (e.file_types or e.dates) else None)
+    params: dict = {"filenames": [], "names": [], "file_types": list(e.file_types),
+                    "date_filter": (build_date_filter(e.dates, e.date_field, today)
+                                    if e.dates else None),
+                    "scope": scope}
+    if kind:
+        params["kind"] = kind
+    if not e.deep:
+        params["recursive"] = False        # top level only, unless asked for subfolders
+    sid = f"t{len(tasks) + 1}"
+    prev = tasks[-1].task_id if tasks else None
+    search = Task(task_id=sid, action="search_files", parameters=params,
+                  dependencies=[prev] if prev else [], risk_level=RiskLevel.LOW,
+                  approval_required=False)
+    clean = replace(e, locations=[], dates=[], date_field=None, file_types=[], item_kind=None,
+                    sort_by=None, limit=None, order=None, recent=None, deep=False)
+    return search, {"from_task": sid, "select": select}, clean
+
+
 def _params(action: str, e: Entities, ref: dict | None = None, today: date | None = None,
             forced: list[dict] | None = None, source: str | None = None) -> dict:
     if action in ("search_files", "list_files"):
@@ -263,11 +321,12 @@ def build_plan(nlp: NLPResult, request_id: str | None = None, today: date | None
 
     today = today or date.today()      # one fixed "today" for the whole plan
     tasks: list[Task] = []
-    for i, clause in enumerate(nlp.clauses, start=1):
+    for clause in nlp.clauses:
         if clause.status != NLPStatus.OK or clause.intent not in ACTIONS:
             raise PlanningError(f'"{clause.text}" can\'t be planned.')
         action, risk = ACTIONS[clause.intent]
         e = clause.entities
+        pre: Task | None = None
         try:
             action = _query_action(action, e, tasks)
             assert action in SUPPORTED_ACTIONS
@@ -279,15 +338,23 @@ def build_plan(nlp: NLPResult, request_id: str | None = None, today: date | None
                 explicit = _explicit_targets(e, include_texts=(action != "edit_text_file"))
                 if explicit and (e.references or e.sort_by):
                     raise PlanningError("Name the file, or refer to an earlier result, but not both.")
-                if not explicit and (e.references or e.sort_by or e.file_types):
+                if not explicit and (e.references or e.sort_by or e.file_types
+                                     or e.dates or e.item_kind):
                     forced = context_target(action, e, tasks, subject)
                     if forced is None:
-                        ref = resolve_reference(action, e, tasks)
+                        if _wants_implicit_search(action, e, tasks):
+                            pre, ref, e = _implicit_search(action, e, tasks, today)
+                        elif e.references or e.sort_by or e.file_types:
+                            ref = resolve_reference(action, e, tasks)
             params = _params(action, e, ref, today, forced, source)
         except PlanningError as exc:
             raise PlanningError(f'"{clause.text}": {exc}') from exc
 
-        deps = [f"t{i - 1}"] if i > 1 else []      # sequential: a failure stops the rest
+        if pre is not None:
+            tasks.append(pre)
+        tid = f"t{len(tasks) + 1}"
+        prev = tasks[-1].task_id if tasks else None
+        deps = [prev] if prev else []              # sequential: a failure stops the rest
         approval = risk in APPROVAL_RISKS
         if source is not None:
             deps = list(dict.fromkeys([*deps, source]))
@@ -298,7 +365,7 @@ def build_plan(nlp: NLPResult, request_id: str | None = None, today: date | None
         if forced is not None and action not in READ_ACTIONS:
             approval = True      # the file came from conversation memory: show it first
         tasks.append(Task(
-            task_id=f"t{i}",
+            task_id=tid,
             action=action,
             parameters=params,
             dependencies=deps,

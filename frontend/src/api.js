@@ -57,20 +57,27 @@ export const reject = (turn_id) => call("/reject", "POST", { turn_id });
 export const cancel = () => call("/cancel", "POST", {});
 export const getUndoPreview = () => call("/undo");
 export const undo = () => call("/undo", "POST", { confirm: true });
+export const dismissUndo = (run_id) => call("/undo/dismiss", "POST", { run_id });
 export const getInterrupted = () => call("/interrupted");
 export const dismissRun = (run_id) => call("/interrupted/dismiss", "POST", { run_id });
 export const undoRun = (run_id) =>
   call("/interrupted/undo", "POST", { run_id, confirm: true });
-
+export const getProgress = () => call("/progress");
 export const getHistory = (before) =>
   call(`/history?limit=50${before ? `&before_id=${before}` : ""}`);
 export const getHistoryItem = (id) => call(`/history/${id}`);
 export const clearHistory = () => call("/history/clear", "POST", { confirm: true });
 export const getSettings = () => call("/settings");
 export const setSetting = (key, value) => call("/settings", "POST", { key, value });
-export const getProgress = () => call("/progress");
 export const getInfo = () => call("/info");
 export const chooseFolder = (turn_id, index) => call("/choose", "POST", { turn_id, index });
+export const resolveClash = (turn_id, mode, items) =>
+  call("/clash", "POST", items ? { turn_id, mode, items } : { turn_id, mode });
 export const getWorkspace = () => call("/workspace");
 export const setWorkspace = (path) => call("/workspace", "POST", { path });
 export const forgetFolders = () => call("/folders/forget", "POST", { confirm: true });
+export const getFeedbackInfo = () => call("/feedback");
+export const sendFeedback = (text, intent) => call("/feedback", "POST", { text, intent });
+export const clearFeedback = () => call("/feedback/clear", "POST", { confirm: true });
+export const getMaintenance = (days) => call(`/maintenance?days=${days}`);
+export const runCleanup = (days) => call("/maintenance/run", "POST", { days, confirm: true });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "./api.js";
 import { Pre } from "./components.jsx";
+import { StoragePanel } from "./storage.jsx";
 
 // Everything from the server is rendered as text, never as HTML.
 const when = (iso) => {
@@ -114,6 +115,8 @@ export function SettingsPanel({ onClose }) {
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
   const [forgetAsk, setForgetAsk] = useState(false);
+  const [pending, setPending] = useState(null); // saved "Not what I meant" corrections
+  const [clearAsk, setClearAsk] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -129,7 +132,21 @@ export function SettingsPanel({ onClose }) {
       .getWorkspace()
       .then(setWorkspace)
       .catch(() => {});
+    api
+      .getFeedbackInfo()
+      .then((d) => setPending(d.pending))
+      .catch(() => {});
   }, []);
+
+  const clearCorrections = async () => {
+    setClearAsk(false);
+    try {
+      await api.clearFeedback();
+      setPending(0);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
 
   const toggle = async (s) => {
     setError("");
@@ -170,6 +187,7 @@ export function SettingsPanel({ onClose }) {
       </div>
       {error && <div className="note">{error}</div>}
       {note && <div className="muted">{note}</div>}
+      <StoragePanel />
       {settings.map((s) => (
         <div key={s.key} className="setting">
           <label>
@@ -210,6 +228,31 @@ export function SettingsPanel({ onClose }) {
                   Yes, forget
                 </button>
                 <button onClick={() => setForgetAsk(false)}>No</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {pending !== null && (
+        <div className="setting">
+          <strong>Saved corrections</strong>
+          <div className="muted">
+            {pending} sentence{pending === 1 ? "" : "s"} marked “Not what I meant”. They stay on this
+            computer and change nothing until the model is retrained.
+          </div>
+          {pending > 0 && !clearAsk && (
+            <div className="row">
+              <button onClick={() => setClearAsk(true)}>Clear saved corrections…</button>
+            </div>
+          )}
+          {clearAsk && (
+            <div className="note">
+              Delete all saved corrections? This can't be undone.
+              <div className="row">
+                <button className="primary" onClick={clearCorrections}>
+                  Yes, clear
+                </button>
+                <button onClick={() => setClearAsk(false)}>No</button>
               </div>
             </div>
           )}

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Name-Clash Resolution**: Interactive `ClashPanel` (`frontend/src/clash.jsx`) and backend `resolve_clash` flow supporting `keep_both` (auto-numbering via `naming.py`), `replace` (moves existing target to Recycle Bin, restricted to visible items), `skip` (per-file or all, returning a `rejected` turn when all operations are skipped), and `cancel`, with per-file mode overrides.
+- **Persistent Undo Stack**: Multi-step undo (`backend/execution/undostack.py`) rebuilt from safety journals for the last 10 changes within 30 days, with retryable failed steps and "Forget this change" dismissal.
+- **Storage Maintenance**: Storage usage breakdown and confirmed cleanup (`backend/maintenance.py`, `frontend/src/storage.jsx`) with automatic 90-day tidying that preserves journals and backups still needed for undo or crash recovery.
+- **Smart Folder Resolution & Memory**: Say folder names like `"Archive"` instead of full paths; bounded search across workspace, allowed folders, and drives, with `FolderPicker` (`frontend/src/picker.jsx`) for ambiguous matches or typos and remembered choices in Settings.
+- **Questions, Ranking & Text Reading**: File counts, sizes, modification dates, top-N sorting/ranking, multi-step result refinement (`refine_results`), and safe read-only text file previews (`read_text_file`) with binary/secret-file guards.
+- **Short-Term Conversation Memory**: Pronoun and recent-file resolution (`"it"`, `"that file"`, `"the file I just created"`) and folder-qualified filenames (`"Hello.txt in Archive"`).
+- **Feedback & UI Polish**: Collapsible `Sidebar`, `MessageActions`, `icons.jsx`, human-friendly `format.js`, and user feedback capture (`backend/storage/feedback.py`, `frontend/src/feedback.jsx`).
+- **Packaged Windows App**: PyInstaller folder build (`scripts/build.ps1`), self-check (`backend/selfcheck.py`), zip + SHA-256 checksum, `%LOCALAPPDATA%\SmartManager` data directory, single-instance lock, and startup logging.
+- **Robustness & Expansion Tests**: Comprehensive tests for name clashes (`test_clash.py`), edit previews (`test_edit_preview.py`), bulk operations (`test_bulk.py`), maintenance (`test_maintenance.py`), undo stack (`test_undo_stack.py`), and sentence fuzzing (`test_robustness.py`).
+
+### Changed
+- **Text Edit Preflight Validation**: Text edits are validated during preview (UTF-8, binary/oversized checks, mixed line endings, missing target text, read-only status) and show replacement counts before approval.
+- **Database Schema v2**: Added folder memory and workspace preference storage with automatic migration.
+- **Rename Safety**: Rename preserves extensions unless specified, never overwrites, and never moves across folders.
+- **Trailing Prepositions**: Trailing `"in"` or `"to"` in requests is ignored gracefully.
+
+### Fixed
+- Fixed parsing of `"Write hii in Hello.txt"`, `"Hello.txt in Archive"`, `"Archive/Hello.txt"`, and rename-in-folder requests.
+- Fixed `resolve_clash` consuming pending clash questions on malformed `per_item` inputs and asking for approval when all clashing files were skipped.
+
+---
+
 ## [0.8.2] - 2026-10-30
 
 ### Added
@@ -104,52 +129,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial project scaffolding for local-first desktop assistant.
 - Core schema definitions (`ExecutionPlan`, `Task`, `RiskLevel`, `PlanStatus`).
 - Basic input validation layer and initial pytest configuration.
-
-## [Unreleased]
-### Added
-- Short-term conversation memory: "it", "that file" and "the file I just created" mean the
-  file the conversation last used. A remembered file is always shown for approval first.
-- Files can be named with their folder: "Hello.txt in Archive", "Archive\Hello.txt".
-- A bare file name can match files used recently in this conversation. Two matches are
-  never guessed: you are asked which one.
-- "List files" and "list folders" return only what was asked; "recently created/modified"
-  sorts newest first.
-- Text to write no longer needs quotes when the sentence clearly ends with a file.
-- Typos in folder names suggest the closest real folder.
-### Added
-- Packaged Windows app (PyInstaller, folder build) with a build script, a self-check that runs
-  against the packaged exe, a zip and a SHA-256 checksum.
-- The app's data now lives in %LOCALAPPDATA%\SmartManager when packaged (unchanged in
-  development). The install and data folders are always protected from requests.
-- One running copy at a time, a log file, and clear messages when the app can't start.
-### Changed
-- Rename keeps the extension unless you give one, never overwrites, and never moves.
-- A trailing "in" or "to" in a request is ignored.
-### Fixed
-- "Write hii in Hello.txt", "Hello.txt in Archive", "Archive/Hello.txt" and rename-in-folder
-  requests were refused or misread.
-
-### Added
-- Questions about files: "how many files are in Archive", "what is the size of a.pdf",
-  "when was it last modified", "what is the total size of Downloads", sizes in KB/MB/GB.
-- Ranking and sorting: "the five largest files in Downloads", "sort them by date",
-  "list all files with dates", "list recently created files" (files only, newest first).
-- Multi-step answers: "list files in Archive and list the largest", "... and count them".
-  Later steps work on the earlier step's results, with no new disk access and no approval.
-- Reading text files: "give me the contents of Hello.txt". Large files show the start only.
-  Binary files, non-text types and files that look like they hold passwords or keys are refused.
-  Contents are shown in the window and never saved to history or the journal.
-
-### Added
-- Smart folder names: say "Archive" instead of a full path. The workspace is searched first,
-  then your allowed folders, then whole drives. The search is bounded (depth, 20,000
-  listings, 3 seconds) and never follows links or enters protected folders.
-- One match is used automatically. Several matches open a right-hand panel with each
-  folder's full path, parent, size and date, and you choose. Typos and abbreviations are
-  offered in the same panel and never chosen for you.
-- The folder you pick is remembered for that name and re-checked every time. A deleted or
-  no-longer-allowed folder is forgotten. Remembering can be turned off in Settings.
-- Settings: choose a workspace folder, forget remembered folders.
-- Approval cards show how each folder name was resolved.
-### Changed
-- Database schema 2 (adds folder memory and the workspace). Upgrades automatically.

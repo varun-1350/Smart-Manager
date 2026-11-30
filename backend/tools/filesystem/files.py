@@ -58,13 +58,35 @@ def create_text_file(path) -> ToolResult:
 
 
 # --------------------------------------------------------------- move/rename
-def _copy_across_volumes(src: Path, dst: Path, is_file: bool) -> None:
-    """Copy to a temp name, verify by hash, rename into place, then delete the original."""
+CHUNK = 4 * 1024 * 1024
+
+
+class Cancelled(ToolError):
+    """The user cancelled a long copy. Nothing was changed: the partial copy was removed."""
+
+
+def _chunked_copy(src: Path, part: Path, cancel) -> None:
+    with open(src, "rb") as fin, open(part, "wb") as fout:
+        while True:
+            if cancel is not None and cancel():
+                raise Cancelled("Cancelled during the copy. The original was not touched.")
+            chunk = fin.read(CHUNK)
+            if not chunk:
+                break
+            fout.write(chunk)
+        fout.flush()
+        os.fsync(fout.fileno())
+    shutil.copystat(src, part)
+
+
+def _copy_across_volumes(src: Path, dst: Path, is_file: bool, cancel=None) -> None:
+    """Copy to a temp name in chunks, verify by hash, rename into place, then delete the original.
+    Cancelling stops between chunks and removes the partial copy."""
     if not is_file:
         raise ToolError("Moving a folder to another drive isn't supported yet.")
     part = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.part")
     try:
-        shutil.copy2(src, part)
+        _chunked_copy(src, part, cancel)
         if sha256_file(part) != sha256_file(src):
             raise ToolError("The copy didn't match the original, so I stopped. "
                             "Nothing was removed.")
@@ -80,7 +102,6 @@ def _copy_across_volumes(src: Path, dst: Path, is_file: bool) -> None:
     except OSError as exc:
         raise ToolError("Copied to the new place, but couldn't delete the original.",
                         partial={"copied_to": str(dst), "original": str(src)}) from exc
-
 
 def _verify_move(src: Path, dst: Path, size: int | None, case_only: bool) -> None:
     if case_only:
@@ -98,7 +119,7 @@ def _verify_move(src: Path, dst: Path, size: int | None, case_only: bool) -> Non
 
 
 def move_path(src, dst, *, action: str = "move_file",
-              rename: Callable = os.rename) -> ToolResult:
+              rename: Callable = os.rename, cancel: Callable | None = None) -> ToolResult:
     """Move or rename. Never overwrites. `rename` is an injection point for tests."""
     src, dst = require_abs(src), require_abs(dst)
     if not os.path.lexists(src):
@@ -120,7 +141,7 @@ def move_path(src, dst, *, action: str = "move_file",
     except OSError as exc:
         if not _different_volume(src, dst):
             raise ToolError(f"Couldn't move '{src.name}': {exc}") from exc
-        _copy_across_volumes(src, dst, is_file)
+        _copy_across_volumes(src, dst, is_file, cancel)
     _verify_move(src, dst, size, case_only)
     return ToolResult(action, f"Moved {src} -> {dst}",
                       {"source": str(src), "destination": str(dst)},

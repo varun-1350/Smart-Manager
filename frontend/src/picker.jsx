@@ -1,11 +1,12 @@
 import { useEffect } from "react";
+import { Icon } from "./icons.jsx";
 
 const items = (c) =>
   c.items === null || c.items === undefined
     ? "Contents unknown"
     : `${c.items}${c.items_capped ? "+" : ""} item${c.items === 1 ? "" : "s"}`;
 
-// A side panel, not a modal: the chat stays visible and usable behind it.
+// A side drawer, not a modal: the chat stays visible and usable beside it.
 // Every value is rendered as text, never as HTML.
 export function FolderPicker({ choice, busy, onChoose, onCancel }) {
   useEffect(() => {
@@ -18,41 +19,51 @@ export function FolderPicker({ choice, busy, onChoose, onCancel }) {
 
   const uncertain = choice.kind === "uncertain";
   return (
-    <aside className="picker" role="complementary" aria-label="Choose a folder">
-      <div className="picker-head">
-        <strong>Which folder is “{choice.name}”?</strong>
-        <button onClick={onCancel} disabled={busy} aria-label="Close">
-          ✕
+    <aside className="drawer" role="complementary" aria-label="Choose a folder">
+      <div className="drawer-head">
+        <span className="drawer-icon">
+          <Icon name="folder" size={18} />
+        </span>
+        <strong>Which “{choice.name}”?</strong>
+        <button className="icon-btn" onClick={onCancel} disabled={busy} aria-label="Close">
+          <Icon name="x" size={16} />
         </button>
       </div>
-      <p className="muted">
-        {uncertain
-          ? "I'm not sure which folder you mean. Nothing is chosen until you pick one."
-          : "More than one folder has this name."}
+      <p className="helper">
+        {uncertain ? "No exact match. Pick one only if it's right." : "Several folders share this name."}
       </p>
-      <ul className="picker-list">
+      <ul className="cards">
         {choice.candidates.map((c) => (
-          <li key={c.path} className="picker-item">
-            <div className="picker-name">{c.name}</div>
-            <div className="picker-path">{c.path}</div>
-            <div className="picker-meta">
-              <div>Inside: {c.parent}</div>
-              <div>
-                {items(c)} · modified {c.modified_text}
-              </div>
-              <div>
-                {c.match === "close"
-                  ? `Similar name (${Math.round(c.score * 100)}% match)`
-                  : `Found ${c.found_in}`}
+          <li key={c.path} className="folder-card">
+            <div className="fc-top">
+              <span className="big-icon">
+                <Icon name="folder" size={30} />
+              </span>
+              <div className="fc-text">
+                <div className="fc-name">{c.name}</div>
+                <div className="fc-path" title={c.path}>
+                  {c.parent}
+                </div>
               </div>
             </div>
-            <button className="primary" disabled={busy} onClick={() => onChoose(c.index)}>
+            <div className="badges">
+              <span className="badge">{items(c)}</span>
+              <span className="badge">
+                <Icon name="clock" size={12} />
+                {c.modified_text}
+              </span>
+              <span className={`badge ${c.match === "close" ? "warn" : ""}`}>
+                {c.match === "close" ? `${Math.round(c.score * 100)}% match` : c.found_in}
+              </span>
+            </div>
+            <button className="btn primary full" disabled={busy} onClick={() => onChoose(c.index)}>
+              <Icon name="check" size={16} />
               Use this folder
             </button>
           </li>
         ))}
       </ul>
-      <button onClick={onCancel} disabled={busy}>
+      <button className="btn subtle" disabled={busy} onClick={onCancel}>
         Cancel
       </button>
     </aside>

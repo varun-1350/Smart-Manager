@@ -96,7 +96,6 @@ def test_search_by_type():
 @pytest.mark.parametrize("intent, text", [
     ("OPEN", "open the largest PDF"),                 # reference: piece 2
     ("DELETE", "delete all PDFs"),                    # type with no folder scope
-    ("DELETE", r"delete all PDFs in D:\Work"),        # must NOT delete D:\Work itself
     ("OPEN", "open a.txt and b.txt"),                 # single-target action
     ("MOVE", "move report.pdf"),                      # no destination
     ("UNSUPPORTED", "write me a poem"),

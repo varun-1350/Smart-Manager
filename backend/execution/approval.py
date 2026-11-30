@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .prepare import Prepared
 
-DEFAULT_TTL_SECONDS = 600
+DEFAULT_TTL_SECONDS = 300
 
 
 class ApprovalError(Exception):

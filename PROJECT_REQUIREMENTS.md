@@ -1,7 +1,7 @@
 # Smart Manager - Project Requirements Document (PRD / SRS)
 
 **Project Name**: Smart Manager  
-**Version**: 0.8.2  
+**Version**: 1.0.0  
 **Target Environment**: Microsoft Windows 10 / 11 (64-bit)  
 **Classification**: Local-First Autonomous Desktop File Management System  
 
@@ -22,8 +22,8 @@ Smart Manager is an autonomous desktop file management assistant designed for Wi
 ## 2. Functional Requirements (FR)
 
 ### FR-1: Natural Language Processing & Input Validation
-- **FR-1.1 Input Length & Character Validation**: Reject requests exceeding 1,000 characters or containing NULL bytes (`\x00`).
-- **FR-1.2 Intent Classification**: Categorize user utterances into one of 11 supported intents (`SEARCH`, `LIST`, `OPEN`, `CREATE_FOLDER`, `CREATE_TEXT_FILE`, `MOVE`, `DELETE`, `COPY_TO_CLIPBOARD`, `COPY_PATH_TO_CLIPBOARD`, `RENAME`, `EDIT_TEXT_FILE`) or flag as `UNSUPPORTED`.
+- **FR-1.1 Input Length & Character Validation**: Reject requests exceeding 4,000 characters or containing NULL bytes (`\x00`).
+- **FR-1.2 Intent Classification**: Categorize user utterances into supported intents (`SEARCH`, `LIST`, `OPEN`, `CREATE_FOLDER`, `CREATE_TEXT_FILE`, `MOVE`, `DELETE`, `COPY_TO_CLIPBOARD`, `COPY_PATH_TO_CLIPBOARD`, `RENAME`, `EDIT_TEXT_FILE`, `READ_TEXT_FILE`, `FILE_INFO`, `REFINE_RESULTS`, etc.) or flag as `UNSUPPORTED`.
 - **FR-1.3 Entity Extraction**: Extract filenames, file extensions, folder paths, folder names, target strings for text editing, numbers (item counts, sizes), and dates.
 - **FR-1.4 Temporal & Relative Date Parsing**: Resolve relative dates (e.g., *"older than 30 days"*, *"created last week"*, *"modified in 2026"*) into ISO date boundaries (`YYYY-MM-DD`).
 - **FR-1.5 Negation Recognition**: Identify and intercept negative commands (e.g., *"do not delete"*, *"never remove"*) to ensure forbidden actions are blocked.
@@ -32,7 +32,8 @@ Smart Manager is an autonomous desktop file management assistant designed for Wi
 ### FR-2: Task Planning & Dependency Resolution
 - **FR-2.1 DAG Generation**: Generate a directed acyclic execution plan (`ExecutionPlan`) comprising sequential and dependent tasks (`Task`).
 - **FR-2.2 Reference Resolution**: Dynamically resolve pronoun and ordinal references (e.g., *"the largest"*, *"the newest"*, *"the rest"*, *"it"*, *"them"*) against previous search or list step outputs.
-- **FR-2.3 Dry-Run Preflight**: Run pre-execution parameter verification without altering the filesystem to determine prerequisites and detect potential errors.
+- **FR-2.3 Dry-Run Preflight**: Run pre-execution parameter verification without altering the filesystem to determine prerequisites, validate text edits (encoding, binary/oversized status, mixed line endings, target match count, read-only status), and detect potential errors.
+- **FR-2.4 Smart Folder Resolution**: Resolve bare folder names against the workspace, `allowed_roots`, and drives with bounded traversal, surfacing ambiguous matches or typos via `choose_folder` and remembering confirmed choices.
 
 ### FR-3: Security & Sandboxing Policies
 - **FR-3.1 Path Containment**: Restrict read/write operations strictly to paths inside `allowed_roots`.
@@ -42,10 +43,11 @@ Smart Manager is an autonomous desktop file management assistant designed for Wi
 - **FR-3.5 Maximum Modification Limit**: Enforce size bounds (default 10,000 characters) on single text insertion or editing operations.
 - **FR-3.6 Ephemeral Sandbox Mode**: Support command-line `--sandbox <folder>` flag to constrain execution strictly within an isolated folder.
 
-### FR-4: Human-in-the-Loop Safety Gate
+### FR-4: Human-in-the-Loop Safety Gate & Clash Resolution
 - **FR-4.1 Risk Assessment**: Automatically assign risk levels to each task (`LOW`, `MEDIUM`, `HIGH`, `DESTRUCTIVE`).
 - **FR-4.2 Approval Gate for Mutating Operations**: Require explicit approval for any plan containing `HIGH` or `DESTRUCTIVE` operations.
 - **FR-4.3 Cryptographic Plan Digest**: Generate an HMAC/SHA-256 digest of the planned operations (`Prepared.digest`). Reject approval if the digest has been altered or expired (TTL: 300 seconds).
+- **FR-4.4 Name-Clash Resolution**: Detect destination filename collisions before approval and prompt the user via `name_clash` (`keep_both`, `replace`, `skip`, or `cancel`, globally or per-file). Disallow `replace` on hidden clashes beyond `MAX_CLASHES_SHOWN`, return a `rejected` turn if all operations are skipped, and preserve the pending question on malformed responses.
 
 ### FR-5: Filesystem Execution Engine
 - **FR-5.1 Non-Destructive Deletion**: Always route deletions to the Windows Recycle Bin (`send2trash` / Windows Shell API); permanent deletion is strictly forbidden.
@@ -55,9 +57,10 @@ Smart Manager is an autonomous desktop file management assistant designed for Wi
 
 ### FR-6: Journaling, Undo, & Crash Recovery
 - **FR-6.1 Transactional Journaling**: Record each operation's start, metadata, and outcome into an append-only JSONL journal (`data/journal/<timestamp>-<run_id>.jsonl`).
-- **FR-6.2 Immediate Undo**: Support full reversibility of the most recent mutating run (`undo_last`), returning files to their prior locations or restoring backed-up contents.
+- **FR-6.2 Persistent Multi-Step Undo**: Rebuild an undo stack from safety journals (last 10 changes within 30 days, newest first), supporting full reversibility (`undo_last`), retry of failed steps, and dismissal of unrecoverable entries.
 - **FR-6.3 Interrupted Run Detection**: On assistant startup, scan journal files for incomplete runs and report unfinished or orphaned tasks.
 - **FR-6.4 Interrupted Run Recovery & Rollback**: Provide mechanisms to inspect, dismiss, or rollback partially executed runs from previous sessions.
+- **FR-6.5 Storage Maintenance**: Provide disk usage breakdown and confirmed/automatic 90-day cleanup of old journals and backups while protecting files needed by interrupted runs or undoable entries.
 
 ### FR-7: Persistence & Settings Management
 - **FR-7.1 SQLite Storage**: Store historical commands, statuses, execution durations, and user preferences in `data/smartmanager.db`.
@@ -96,8 +99,8 @@ Smart Manager is an autonomous desktop file management assistant designed for Wi
 - Journal writes utilize filesystem sync guarantees where supported.
 
 ### NFR-5: Quality & Test Coverage
-- Backend test suite must maintain > 400 unit and integration tests covering security, NLP, execution, undo, and storage.
-- Frontend test suite must maintain automated component and integration tests using Vitest and Testing Library.
+- Backend test suite must maintain comprehensive unit and integration tests (784 tests) covering security, NLP, planning, clash resolution, execution, undo, maintenance, and storage.
+- Frontend test suite must maintain automated component and integration tests (66 tests across 10 files) using Vitest and Testing Library.
 
 ---
 
@@ -120,15 +123,19 @@ Smart Manager is an autonomous desktop file management assistant designed for Wi
 
 | Feature | Acceptance Criteria | Test Module |
 |---|---|---|
-| Input Sanitization | Length > 1000 or null byte rejected immediately | `backend/tests/test_input_validation.py` |
+| Input Sanitization | Length > 4000 or null byte rejected immediately | `backend/tests/test_input_validation.py`, `test_assistant.py` |
 | NLP Classification | Precision and Recall >= 0.85 across core intents | `backend/tests/test_nlp_quality.py` |
 | Security Policy | Access outside `allowed_roots` strictly raises `SecurityError` | `backend/tests/test_security.py` |
 | Blocked File Types | Renaming to `.exe` or editing `.py` blocked | `backend/tests/test_security.py` |
 | Plan Generation | Multi-clause sentences generate multi-task DAG | `backend/tests/test_planner.py` |
 | Approval Gate | Modifying files requires explicit token digest match | `backend/tests/test_execution_prepare.py` |
+| Name-Clash Resolution | `keep_both`, `replace`, `skip`, `cancel`, per-file choices & hidden-replace guard | `backend/tests/test_clash.py` |
+| Text Edit Preflight | Encoding, binary, line endings, missing target & read-only checked at preview | `backend/tests/test_edit_preview.py` |
 | Recycle Bin Deletion | Deletions go to Recycle Bin; zero permanent deletions | `backend/tests/test_tools.py` |
-| Atomic Undo | Undoing a move returns file to source path | `backend/tests/test_journal_recovery_undo.py` |
+| Persistent Undo & Stack | Multi-step undo survives restarts; failed steps retryable | `backend/tests/test_journal_recovery_undo.py`, `test_undo_stack.py` |
 | Crash Recovery | Incomplete runs identified and presented for recovery | `backend/tests/test_journal_recovery_undo.py` |
+| Storage Maintenance | Old journals/backups tidied without removing active undo/recovery files | `backend/tests/test_maintenance.py` |
+| Smart Folder Resolution | Bounded search, ambiguity picker, remembered choices | `backend/tests/test_resolution.py`, `test_resolution_flow.py` |
 | API Authentication | Missing/invalid token returns HTTP 401 | `backend/tests/test_api.py` |
 | Database Corruption | Damaged SQLite database is quarantined safely | `backend/tests/test_storage.py` |
 

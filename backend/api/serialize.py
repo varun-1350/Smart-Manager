@@ -11,7 +11,7 @@ from backend.services.assistant import Turn
 from backend.execution.prepare import Prepared
 from backend.execution.answers import fmt_time
 from backend.resolution.models import FolderChoice
-
+from backend.resolution.models import NameClash
 
 def _dump(model) -> dict:
     return model.model_dump(mode="json") if hasattr(model, "model_dump") else json.loads(model.json())
@@ -52,13 +52,25 @@ def preview_to_dict(p: Prepared) -> dict:
         "notes": list(p.notes),
     }
 
+def clash_to_dict(c: NameClash) -> dict:
+    return {"count": c.count, "shown": c.shown, "message": c.message,
+            "items": [{"source": x.source, "existing": x.existing,
+                       "existing_is_dir": x.existing_is_dir,
+                       "existing_size": x.existing_size,
+                       "existing_modified": fmt_time(x.existing_modified),
+                       "source_size": x.source_size,
+                       "source_modified": fmt_time(x.source_modified),
+                       "suggested_name": x.suggested_name} for x in c.clashes]}
+
 
 def turn_to_dict(t: Turn) -> dict:
     return {"turn_id": t.turn_id, "kind": t.kind, "message": t.message, "digest": t.digest,
             "report": report_to_dict(t.report) if t.report else None,
             "preview": (preview_to_dict(t.prepared)
                         if t.prepared is not None and t.kind == "needs_approval" else None),
-            "choice": choice_to_dict(t.choice) if t.choice is not None else None}
+            "choice": choice_to_dict(t.choice) if t.choice is not None else None,
+            "clash": clash_to_dict(t.clash) if t.clash is not None else None}
+
 def undo_outcomes_to_dict(outcomes: list[UndoOutcome]) -> list[dict]:
     return [{"description": describe_step(o.step), "status": o.status, "message": o.message}
             for o in outcomes]

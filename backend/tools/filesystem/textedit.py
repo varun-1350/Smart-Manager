@@ -21,30 +21,33 @@ def _to_lf(s: str) -> str:
     return s.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def edit_text(path, operation: str, *, text: str | None = None, old_text: str | None = None,
-              new_text: str | None = None, backup_dir=None) -> ToolResult:
-    """Append a line, or replace every exact occurrence of a text. Refuses anything it
-    can't edit without altering the rest of the file."""
-    path = require_abs(path)
+def read_for_edit(path: Path) -> bytes:
+    """The file's bytes, after checking it is a file of a size we are willing to edit."""
     if not path.is_file():
         raise ToolError(f"'{path.name}' isn't a file.")
     if path.stat().st_size > MAX_EDIT_BYTES:
         raise ToolError(f"'{path.name}' is too large to edit safely.")
-    raw = path.read_bytes()
-    before = hashlib.sha256(raw).hexdigest()
+    return path.read_bytes()
+
+
+def compute_edit(raw: bytes, name: str, operation: str, *, text: str | None = None,
+                 old_text: str | None = None, new_text: str | None = None) -> tuple[bytes, int]:
+    """Pure: what the file would contain after the edit. Returns (new bytes, replacements).
+    Raises ToolError for anything that can't be edited without altering the rest of the file.
+    The real edit and the preview both use this, so they can never disagree."""
     if b"\x00" in raw:
-        raise ToolError(f"'{path.name}' doesn't look like a text file.")
+        raise ToolError(f"'{name}' doesn't look like a text file.")
     try:
         content = raw.decode("utf-8")
     except UnicodeDecodeError:
-        raise ToolError(f"'{path.name}' isn't UTF-8 text, so I won't risk corrupting it.") from None
+        raise ToolError(f"'{name}' isn't UTF-8 text, so I won't risk corrupting it.") from None
     crlf, lf = raw.count(b"\r\n"), raw.count(b"\n")
     if crlf and crlf != lf:
-        raise ToolError(f"'{path.name}' mixes line-ending styles, so I won't edit it.")
+        raise ToolError(f"'{name}' mixes line-ending styles, so I won't edit it.")
     nl = "\r\n" if crlf else "\n"
     work = content.replace("\r\n", "\n")
     if "\r" in work:
-        raise ToolError(f"'{path.name}' uses old-style line endings, so I won't edit it.")
+        raise ToolError(f"'{name}' uses old-style line endings, so I won't edit it.")
 
     replacements = 0
     if operation == "append":
@@ -71,6 +74,47 @@ def edit_text(path, operation: str, *, text: str | None = None, old_text: str | 
     data = (new_work.replace("\n", "\r\n") if nl == "\r\n" else new_work).encode("utf-8")
     if len(data) > MAX_EDIT_BYTES:
         raise ToolError("The edited file would be too large.")
+    return data, replacements
+
+
+def preview_edit(path, operation: str, *, text: str | None = None, old_text: str | None = None,
+                 new_text: str | None = None) -> list[str]:
+    """Problems an edit would hit, found WITHOUT changing anything. Empty means it should work."""
+    try:
+        p = require_abs(path)
+        raw = read_for_edit(p)
+        compute_edit(raw, p.name, operation, text=text, old_text=old_text, new_text=new_text)
+    except ToolError as exc:
+        return [str(exc)]
+    except OSError as exc:
+        return [f"I can't read '{Path(str(path)).name}': {exc}"]
+    try:                              # best effort: catches read-only files and many locks
+        with open(p, "r+b"):
+            pass
+    except OSError:
+        return [f"'{p.name}' is read-only or in use by another program, so I can't edit it."]
+    return []
+
+
+def count_replacements(path, old_text: str) -> int | None:
+    """How many places a replace would change, or None if that can't be told."""
+    try:
+        raw = read_for_edit(require_abs(path))
+        content = raw.decode("utf-8").replace("\r\n", "\n")
+        return content.count(_to_lf(old_text))
+    except (ToolError, OSError, UnicodeDecodeError):
+        return None
+
+
+def edit_text(path, operation: str, *, text: str | None = None, old_text: str | None = None,
+              new_text: str | None = None, backup_dir=None) -> ToolResult:
+    """Append a line, or replace every exact occurrence of a text. Refuses anything it
+    can't edit without altering the rest of the file."""
+    path = require_abs(path)
+    raw = read_for_edit(path)
+    before = hashlib.sha256(raw).hexdigest()
+    data, replacements = compute_edit(raw, path.name, operation, text=text,
+                                      old_text=old_text, new_text=new_text)
 
     backup_path = None
     if backup_dir is not None:

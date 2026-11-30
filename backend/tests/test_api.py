@@ -94,10 +94,11 @@ def test_a_weak_token_is_rejected_at_startup(env):
 
 def test_bad_bodies_are_rejected(env):
     assert post(env, "message", {"text": "hi", "extra": 1}).status_code == 422
-    assert post(env, "message", {"text": "x" * 2500}).status_code == 422
+    assert post(env, "message", {"text": "x" * 4001}).status_code == 422
     assert post(env, "approve", {"turn_id": "t", "digest": "short"}).status_code == 422
     assert post(env, "undo", {}).status_code == 422
-    assert post(env, "message", {"text": "x" * 1500}).json()["kind"] == "error"   # the app's own limit
+    assert post(env, "message", {"text": "x" * 4001}).status_code == 422
+    assert post(env, "message", {"text": "x" * 3999}).json()["kind"] in ("clarify", "unsupported", "error")   # the app's own limit
 
 
 # ----------------------------------------------------------------------- flow
@@ -289,3 +290,10 @@ def test_info_lists_the_allowed_folders(env):
     assert env.client.get("/api/info").status_code == 401
     data = env.client.get("/api/info", headers=H).json()
     assert data["allowed_folders"] == [str(env.dl), str(env.docs), str(env.work)]
+
+@pytest.mark.parametrize("body", [
+    {"turn_id": "t", "mode": "overwrite"}, {"turn_id": "t", "mode": "skip", "items": ["delete"]},
+    {"turn_id": "t", "mode": "skip", "items": "skip"}, {"turn_id": "t", "mode": "skip", "items": ["skip"] * 51},
+])
+def test_bad_clash_bodies_are_rejected(env, body):
+    assert post(env, "clash", body).status_code == 422

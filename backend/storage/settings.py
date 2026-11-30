@@ -21,6 +21,10 @@ SPECS: dict[str, Spec] = {s.key: s for s in (
     Spec("remember_folders", "Remember folders I pick",
          "When a folder name matches more than one place, remember which one you chose and "
          "reuse it next time (after checking it still exists).", True),
+    Spec("auto_cleanup", "Tidy old safety files automatically",
+         "When the app starts, delete finished safety journals and edit backups older than 90 "
+         "days. Records of interrupted runs and anything you could still undo are always kept.",
+         True),
 )}
 
 

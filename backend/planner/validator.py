@@ -111,7 +111,7 @@ def _check_scope(task: Task, key: str, value, allow_none: bool) -> None:
         raise _fail(task, f"'{key}' can't contain '..'.")
 
 _LIST_OPTIONS = frozenset({"kind", "sort", "limit", "details", "answer"})
-_OPTIONAL = {"search_files": _LIST_OPTIONS, "list_files": _LIST_OPTIONS,
+_OPTIONAL = {"search_files": _LIST_OPTIONS | {"recursive"}, "list_files": _LIST_OPTIONS,
              "file_info": frozenset({"fields"})}
 _KINDS = frozenset({"file", "folder"})
 _SORTS = frozenset({"size_desc", "size_asc", "created_desc", "created_asc",
@@ -132,6 +132,8 @@ def _check_listing_options(task: Task) -> None:
         raise _fail(task, "'details' must be true when present.")
     if "answer" in p and p["answer"] not in _ANSWERS:
         raise _fail(task, "'answer' must be 'count' or 'total_size'.")
+    if "recursive" in p and type(p["recursive"]) is not bool:
+        raise _fail(task, "'recursive' must be true or false.")
     if "fields" in p and not (isinstance(p["fields"], list) and p["fields"]
                               and set(p["fields"]) <= _INFO_FIELDS):
         raise _fail(task, "'fields' must be a list of size, type, created or modified.")

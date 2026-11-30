@@ -3,8 +3,8 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.tiangolo.com)
 [![React 18](https://img.shields.io/badge/React-18-61DAFB.svg)](https://react.dev/)
-[![Tests](https://img.shields.io/badge/backend%20tests-421%20passed-brightgreen.svg)](#running-tests)
-[![Frontend Tests](https://img.shields.io/badge/frontend%20tests-14%20passed-brightgreen.svg)](#running-tests)
+[![Tests](https://img.shields.io/badge/backend%20tests-784%20passed-brightgreen.svg)](#running-tests)
+[![Frontend Tests](https://img.shields.io/badge/frontend%20tests-66%20passed-brightgreen.svg)](#running-tests)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6.svg)](https://www.microsoft.com/windows)
 [![Privacy](https://img.shields.io/badge/privacy-100%25%20local%20%7C%20zero%20cloud-success.svg)](#core-principles)
 
@@ -25,13 +25,13 @@
 
 ---
 
-## capabilities
-- Questions: counts, sizes, dates, "the N largest/newest", sorted lists, and "how big is it".
-- Follow-up steps in one sentence: "list files in Archive and count them".
-- Reading: "give me the contents of notes.txt" (text files only, first part of long files).
-- Folder names: "list files in Archive". Full paths still work and are never searched.
-  If several folders share a name, a side panel lets you pick; your pick is remembered.
-  Set a workspace in Settings to make that folder win.
+## Capabilities
+- **Questions & Ranking**: Counts, sizes, modification dates, `"the N largest/newest"`, sorted lists, and `"how big is it"`.
+- **Follow-up Steps in One Sentence**: `"list files in Archive and count them"` (subsequent steps refine previous results with no extra disk scan).
+- **Safe Text Reading**: `"give me the contents of notes.txt"` (text files only, truncated for long files; binary or credential-like files are refused).
+- **Smart Folder Names**: `"list files in Archive"`. Full paths are used directly; short names search workspace, allowed folders, and drives with a side panel (`FolderPicker`) when ambiguous, remembering your choice.
+- **Name-Clash Resolution**: Destination collisions open a side panel (`ClashPanel`) to **Keep both**, **Replace** (moves existing file to Recycle Bin), **Skip** (per-file or all), or **Cancel**.
+- **Persistent Undo & Storage Maintenance**: Multi-step undo rebuilt from safety journals (last 10 changes within 30 days) and automatic 90-day cleanup of old journals/backups.
 
 ## Architecture at a Glance
 Smart Manager processes natural language through a defensive 9-stage pipeline:
@@ -40,7 +40,7 @@ Smart Manager processes natural language through a defensive 9-stage pipeline:
 [User Request]
        │
        ▼
-1. Input Validation          ── Rejects >1000 chars, null bytes, invalid control codes
+1. Input Validation          ── Rejects >4000 chars, null bytes, invalid control codes
        │
        ▼
 2. NLP & Entity Extraction   ── TF-IDF + Logistic Regression, entity parsing, negation & trigger validation
@@ -203,10 +203,10 @@ Smart Manager is configured via `data/security.json`:
 Smart Manager includes a comprehensive test suite across backend and frontend layers:
 
 ```powershell
-# Run backend pytest suite (421 unit & integration tests)
+# Run backend pytest suite (784 unit & integration tests)
 .\.venv\Scripts\python -m pytest
 
-# Run frontend test suite (14 Vitest component tests)
+# Run frontend test suite (66 Vitest tests across 10 files)
 npm --prefix frontend test
 
 # Run offline NLP evaluation benchmark
@@ -228,10 +228,11 @@ Smart-Manager/
 │   │   ├── approval.py       # Cryptographic plan approval verification
 │   │   ├── engine.py         # Sequential plan execution runtime
 │   │   ├── file_journal.py   # Transactional JSONL journal manager
-│   │   ├── prepare.py        # Dry-run plan preview generator
+│   │   ├── prepare.py        # Dry-run plan preview & clash detection
 │   │   ├── recovery.py       # Interrupted run inspection and recovery
 │   │   ├── report.py         # Execution summary dataclasses
-│   │   └── undo.py           # Reverse operation executors
+│   │   ├── undo.py           # Reverse operation executors
+│   │   └── undostack.py      # Persistent multi-step undo stack
 │   ├── input_validation/     # Request sanitization and bounds checking
 │   │   └── validator.py      # Input validator
 │   ├── nlp/                  # Local NLP intent classification & entity extraction
@@ -246,23 +247,30 @@ Smart-Manager/
 │   │   ├── builder.py        # ExecutionPlan generator
 │   │   ├── dates.py          # Relative and temporal date calculation
 │   │   └── references.py     # Pronoun and ordinal reference resolution
+│   ├── resolution/           # Smart folder resolution and remembered folder choices
 │   ├── security/             # Sandboxing, path policy, and extension rules
 │   │   ├── config.py         # SecurityConfig loader and drive validator
 │   │   ├── paths.py          # PathPolicy containment validator
-│   │   └── rules.py          # Extension blacklist and preflight checks
+│   │   ├── preflight.py      # Preflight safety & text-edit checks
+│   │   └── readtext.py       # Safe text-file reader & secret/binary guards
 │   ├── services/             # Top-level coordinator
-│   │   └── assistant.py      # Assistant facade orchestrating the pipeline
+│   │   ├── assistant.py      # Assistant facade orchestrating the pipeline
+│   │   └── context.py        # Short-term session memory
 │   ├── storage/              # SQLite persistence layer
 │   │   ├── db.py             # Database connection and corruption auto-quarantine
+│   │   ├── feedback.py       # User feedback storage
 │   │   ├── history.py        # Command history and audit store
 │   │   └── settings.py       # User settings key-value store
 │   ├── tools/filesystem/     # Low-level Windows filesystem adapters
 │   │   ├── files.py          # File moving, renaming, and Recycle Bin deletion
+│   │   ├── naming.py         # Auto-numbering for keep-both clash resolution
 │   │   ├── scan.py           # Directory listing and file search
 │   │   ├── system.py         # Default system file opener and clipboard writer
 │   │   └── textedit.py       # Safe text file editing and appending
 │   ├── cli.py                # Interactive CLI application
 │   ├── desktop.py            # PyWebView native desktop window launcher
+│   ├── maintenance.py        # Journal/backup storage breakdown and cleanup
+│   ├── selfcheck.py          # Packaged executable smoke check
 │   └── serve.py              # Uvicorn HTTP server launcher
 ├── data/
 │   ├── backups/              # Automated pre-mutation file backups
@@ -272,14 +280,23 @@ Smart-Manager/
 ├── frontend/                 # React 18 + Vite desktop UI
 │   ├── src/
 │   │   ├── App.jsx           # Main chat interface and state coordinator
+│   │   ├── actions.jsx       # Per-message copy, reuse, and undo actions
 │   │   ├── api.js            # Frontend HTTP client
+│   │   ├── clash.jsx         # Name-clash resolution drawer (ClashPanel)
 │   │   ├── clipboard.js      # Cross-platform clipboard helper
 │   │   ├── components.jsx    # Cards, dialogs, progress indicators, recovery panels
+│   │   ├── feedback.jsx      # User feedback widget
+│   │   ├── format.js         # Human-friendly path and message formatting
+│   │   ├── icons.jsx         # Inline SVG icon set
 │   │   ├── panels.jsx        # Slide-out History and Settings panels
+│   │   ├── picker.jsx        # Smart folder disambiguation drawer (FolderPicker)
+│   │   ├── sidebar.jsx       # Collapsible navigation sidebar
+│   │   ├── storage.jsx       # Storage usage & cleanup settings UI
 │   │   ├── styles.css        # Clean responsive modern styling
 │   │   └── transcript.js     # Formatted chat export generator
 │   └── package.json          # Node dependencies and build scripts
-├── tests/                    # 421 comprehensive backend unit and integration tests
+├── scripts/                  # PyInstaller build, zip packaging, and smoke tests
+├── backend/tests/            # 784 comprehensive backend unit and integration tests
 ├── ARCHITECTURE.md           # In-depth architectural design specifications
 ├── CHANGELOG.md              # Version release history and change tracking
 ├── PROJECT_REQUIREMENTS.md   # Complete functional and non-functional requirements

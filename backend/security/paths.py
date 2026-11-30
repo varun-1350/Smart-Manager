@@ -23,6 +23,7 @@ class PathPolicy:
         self.resolver = resolver              # optional FolderResolver (smart folder names)
         self.choices: dict[str, str] = {}     # folders the user picked for THIS request
         self.trace: list[str] | None = None   # notes on how names were resolved
+        self.clash_decisions: dict = {}       # (source, existing) -> "replace" | "keep_both"
         self.cache: dict | None = None        # one lookup per name per preparation
         self._roots = tuple(Path(os.path.realpath(str(r))) for r in config.allowed_roots)
         self._protected = tuple(Path(os.path.realpath(str(p))) for p in config.protected_paths)
@@ -35,6 +36,12 @@ class PathPolicy:
         """A copy that resolves these names to the folders the user picked."""
         clone = copy.copy(self)
         clone.choices = {**self.choices, **mapping}
+        return clone
+
+    def with_clash_decisions(self, mapping) -> "PathPolicy":
+        """A copy that applies the user's choices for name clashes."""
+        clone = copy.copy(self)
+        clone.clash_decisions = {**self.clash_decisions, **mapping}
         return clone
 
     def scoped(self) -> "PathPolicy":

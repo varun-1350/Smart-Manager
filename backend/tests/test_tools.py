@@ -296,3 +296,18 @@ def test_clipboard_failures(d):
         system.copy_path_to_clipboard(f, clipboard=FakeClipboard(broken=True))
     with pytest.raises(ToolError):
         system.copy_path_to_clipboard(d / "ghost.txt", clipboard=FakeClipboard())
+
+def test_cancelling_a_cross_volume_copy_keeps_the_original_and_leaves_no_partial_file(d, monkeypatch):
+    src = write(d / "a.bin", b"x" * (3 * files.CHUNK))
+    (d / "sub").mkdir()
+    monkeypatch.setattr(files, "_different_volume", lambda a, b: True)
+    calls = {"n": 0}
+
+    def cancel_after_one_chunk():
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    with pytest.raises(ToolError, match="Cancelled"):
+        files.move_path(src, d / "sub" / "a.bin", rename=_fail_on(src), cancel=cancel_after_one_chunk)
+    assert src.exists() and src.stat().st_size == 3 * files.CHUNK       # the original is untouched
+    assert list((d / "sub").iterdir()) == []                            # and no partial copy is left

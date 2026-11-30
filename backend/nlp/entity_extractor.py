@@ -60,6 +60,8 @@ _LOC_STOP = frozenset({
     "it", "them", "this", "that", "these", "those", "there", "here", "the", "a", "an",
     "my", "and", "then", "all", "computer", "pc", "laptop", "system", "order", "case",
     "total", "folder", "directory", "current", "same", "everywhere", "anywhere",
+    "file", "files", "last", "previous", "recent",
+    "subfolder", "subfolders", "subdirectory", "subdirectories",
     "recycle", "trash", "bin", "clipboard",
 })
 
@@ -88,6 +90,10 @@ _RECENT = re.compile(r"\b(?:recent|recently|latest|newest)\b", re.IGNORECASE)
 _CREATED = re.compile(r"\b(?:creat\w*|made|added)\b", re.IGNORECASE)
 _KIND_FILES = re.compile(r"\bfiles\b", re.IGNORECASE)
 _KIND_FOLDERS = re.compile(r"\b(?:folders|directories|subfolders)\b", re.IGNORECASE)
+# "including subfolders", "recursively": look inside folders, not only at the top level
+_DEEP = re.compile(
+    r"\b(?:including|and|with|plus|inside|in)\s+(?:all\s+|any\s+|the\s+|its\s+|their\s+)?"
+    r"sub-?(?:folders?|directories|directory)\b|\brecursive(?:ly)?\b", re.IGNORECASE)
 
 # ---- questions about files: how many, how big, "the five largest", sorted by ... ----
 _NUM_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
@@ -411,7 +417,9 @@ def extract_entities(text: str) -> Entities:
         ent.destination, ent.locations = ent.locations[0], []
 
     # 4d. "list files", "list folders", "recently created files"
-    has_files, has_folders = bool(_KIND_FILES.search(work)), bool(_KIND_FOLDERS.search(work))
+    ent.deep = bool(_DEEP.search(work))
+    kind_text = _blank(work, _DEEP)        # "including subfolders" doesn't mean "folders only"
+    has_files, has_folders = bool(_KIND_FILES.search(kind_text)), bool(_KIND_FOLDERS.search(kind_text))
     if has_files != has_folders:
         ent.item_kind = "file" if has_files else "folder"
     if _RECENT.search(work):

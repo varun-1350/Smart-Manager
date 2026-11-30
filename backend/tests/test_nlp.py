@@ -81,3 +81,23 @@ def test_edit_request(clf):
 ])
 def test_unsafe_or_incomplete_edit_is_not_ok(clf, text):
     assert analyze(text, clf).status != NLPStatus.OK
+
+def test_a_model_from_another_library_version_is_refused(tmp_path, monkeypatch):
+    import warnings
+
+    import joblib
+    from sklearn.exceptions import InconsistentVersionWarning
+
+    from backend.nlp.intent_classifier import IntentClassifier, ModelNotTrainedError
+
+    path = tmp_path / "m.joblib"
+    joblib.dump({"anything": 1}, path)
+
+    def noisy(_path):
+        warnings.warn(InconsistentVersionWarning(
+            estimator_name="E", current_sklearn_version="1.9.1", original_sklearn_version="1.9.0"))
+        return {"anything": 1}
+
+    monkeypatch.setattr("joblib.load", noisy)
+    with pytest.raises(ModelNotTrainedError, match="Retrain"):
+        IntentClassifier.load(path)

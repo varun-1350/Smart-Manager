@@ -572,3 +572,7 @@ def test_files_that_must_not_be_shown_are_refused(env, text, expected):
     turn = env.assistant.handle(text)
     assert turn.kind == "blocked" and expected in turn.message
     assert "hunter2" not in turn.message
+
+def test_a_verb_inside_a_file_name_does_not_split_the_sentence():
+    assert len(split_clauses("open Notes and Open.txt")) == 1
+    assert len(split_clauses("list files in Archive and open the largest")) == 2

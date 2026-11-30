@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _V1 = """
 CREATE TABLE IF NOT EXISTS history (
@@ -36,6 +36,17 @@ CREATE TABLE IF NOT EXISTS folder_memory (
 CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+"""
+
+
+_V3 = """
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    text TEXT NOT NULL,
+    intent TEXT NOT NULL,
+    merged INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -83,6 +94,8 @@ class Database:
                 conn.executescript(_V1)    # idempotent, so a crash halfway is harmless
             if version < 2:
                 conn.executescript(_V2)
+            if version < 3:
+                conn.executescript(_V3)
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

@@ -1,0 +1,22 @@
+{
+  "SEARCH": [
+    "show me my pdfs", "show me all my pdfs", "show me my images", "show all my spreadsheets",
+    "grab my pdfs", "locate my newest spreadsheets", "where are my photos",
+    "find files larger than 5 MB", "show me the three newest images in Pictures",
+    "search for files excluding images", "find duplicate photos", "find files under 2 MB",
+    "find all JPG files", "find files containing a word", "look up my videos"
+  ],
+  "LIST": [
+    "whats in downloads", "what's in my documents", "whats in the Pictures folder",
+    "show me what's in desktop", "whats inside downloads", "what is in downloads",
+    "list the contents of my desktop", "sort these by size", "list every file in Music"
+  ],
+  "OPEN": [
+    "pull up report.pdf", "pull up the newest pdf", "pull up notes.txt",
+    "open the smallest one", "open the most recent file"
+  ],
+  "UNSUPPORTED": [
+    "teach me how to remove a folder", "what would happen if I renamed this document",
+    "give me instructions for moving a file", "explain how to create a directory"
+  ]
+}
